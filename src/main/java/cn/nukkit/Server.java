@@ -2493,6 +2493,22 @@ public class Server {
         };
     }
 
+    /**
+     * Unlike legacy lookup, this never deletes a corrupt name-index entry. A corrupt or
+     * mismatched entry requires manual review rather than silently becoming a new account.
+     */
+    boolean unifiedNameMappingMatches(String name, UUID expected) {
+        byte[] bytes = nameLookup.get(name.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+        return unifiedNameMappingMatches(bytes, expected);
+    }
+
+    static boolean unifiedNameMappingMatches(byte[] bytes, UUID expected) {
+        Objects.requireNonNull(expected);
+        if (bytes == null) return true;
+        NameEntry entry = decodeNameEntry(bytes);
+        return entry != null && expected.equals(entry.uuid());
+    }
+
     public Optional<UUID> lookupName(String name) {
         return lookupNameEntry(name).map(NameEntry::uuid);
     }
