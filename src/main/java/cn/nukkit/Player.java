@@ -973,12 +973,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean isPermissionSet(String name) {
-        return this.perm.isPermissionSet(name);
+        return unifiedAccountAuthorized() && this.perm != null && this.perm.isPermissionSet(name);
     }
 
     @Override
     public boolean isPermissionSet(Permission permission) {
-        return this.perm.isPermissionSet(permission);
+        return unifiedAccountAuthorized() && this.perm != null && this.perm.isPermissionSet(permission);
     }
 
     @Override
@@ -10189,24 +10189,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
-        if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
-            UUID accountId = loginChainData.getClientUUID(verifiedName, true);
-            String verifiedXuid = loginChainData.isXboxAuthed() ? loginChainData.getXUID() : null;
-            var attempt = new cn.nukkit.auth.UnifiedAccountGate.Attempt(verifiedName, accountId,
-                    loginChainData.getClientUUID(), verifiedXuid, this.getRawSocketAddress());
-            if (!cn.nukkit.auth.UnifiedAccountGate.INSTANCE.authorizeAndReserve(attempt, this)) {
-                this.close("", "Local account authentication required or account already connected");
-                return;
-            }
-            this.unifiedAccountReservation = accountId;
-            this.uuid = accountId;
-            this.rawUUID = Binary.writeUUID(accountId);
-        }
-
-        PlayerPreLoginEvent playerPreLoginEvent;
-        this.server.getPluginManager().callEvent(playerPreLoginEvent = new PlayerPreLoginEvent(this, "Plugin reason"));
-        if (playerPreLoginEvent.isCancelled()) {
-            this.close("", playerPreLoginEvent.getKickMessage());
+        if (!cn.nukkit.auth.UnifiedAccountGate.enabled() && !fireVerifiedPreLogin()) {
             return;
         }
 
@@ -10239,10 +10222,33 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
     }
 
+    private boolean fireVerifiedPreLogin() {
+        PlayerPreLoginEvent event = new PlayerPreLoginEvent(this, "Plugin reason");
+        this.server.getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            this.close("", event.getKickMessage());
+            return false;
+        }
+        return this.connected;
+    }
+
     protected void processPreLogin() {
-        if (!unifiedAccountAuthorized()) {
-            this.close("", "Local account authentication required");
-            return;
+        if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
+            if (!this.connected || this.preLoginEventTask != null || unifiedAccountAuthorized()) return;
+            // For RakNet this runs after the encryption response; NetherNet identity binding
+            // was checked before entering this phase. The provider still needs local proof.
+            UUID accountId = loginChainData.getClientUUID(this.username, true);
+            String verifiedXuid = loginChainData.isXboxAuthed() ? loginChainData.getXUID() : null;
+            var attempt = new cn.nukkit.auth.UnifiedAccountGate.Attempt(this.username, accountId,
+                    loginChainData.getClientUUID(), verifiedXuid, this.getRawSocketAddress());
+            if (!cn.nukkit.auth.UnifiedAccountGate.INSTANCE.authorizeAndReserve(attempt, this)) {
+                this.close("", "Local account authentication required or account already connected");
+                return;
+            }
+            this.unifiedAccountReservation = accountId;
+            this.uuid = accountId;
+            this.rawUUID = Binary.writeUUID(accountId);
+            if (!fireVerifiedPreLogin()) return;
         }
         this.syncLoginVerified(true);
         this.syncLoginPhase(SessionLoginPhase.PRE_LOGIN);
