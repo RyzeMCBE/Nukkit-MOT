@@ -221,6 +221,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public boolean spawned = false;
     public boolean loggedIn = false;
     protected boolean loginVerified = false;
+    private UUID unifiedAccountReservation;
+    private boolean unifiedAccountAuthorized() {
+        return !cn.nukkit.auth.UnifiedAccountGate.enabled()
+                || cn.nukkit.auth.UnifiedAccountGate.INSTANCE.owns(unifiedAccountReservation, this);
+    }
     private int unverifiedPackets;
     protected boolean loginPacketReceived;
     protected boolean awaitingEncryptionHandshake;
@@ -931,11 +936,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean isOp() {
-        return this.server.isOp(this.username);
+        return unifiedAccountAuthorized() && this.server.isOp(this.username);
     }
 
     @Override
     public void setOp(boolean value) {
+        if (!unifiedAccountAuthorized()) return;
         if (value == this.isOp()) {
             return;
         }
@@ -977,12 +983,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean hasPermission(String name) {
-        return this.perm != null && this.perm.hasPermission(name);
+        return unifiedAccountAuthorized() && this.perm != null && this.perm.hasPermission(name);
     }
 
     @Override
     public boolean hasPermission(Permission permission) {
-        return this.perm.hasPermission(permission);
+        return unifiedAccountAuthorized() && this.perm != null && this.perm.hasPermission(permission);
     }
 
     @Override
@@ -4124,6 +4130,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     protected void processLogin() {
+        if (!unifiedAccountAuthorized()) {
+            this.close("", "Local account authentication required");
+            return;
+        }
         String lowerName = this.username.toLowerCase(Locale.ROOT);
         if (!this.server.isWhitelisted(lowerName)) {
             this.kick(PlayerKickEvent.Reason.NOT_WHITELISTED, server.whitelistReason);
@@ -4140,7 +4150,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         for (Player p : new ArrayList<>(this.server.playerList.values())) {
             if (p != this && p.username != null) {
                 if (p.username.equalsIgnoreCase(this.username)) {
-                    if (this.server.isDuplicateLoginKeepingExistingSession()) {
+                    if (cn.nukkit.auth.UnifiedAccountGate.enabled() || this.server.isDuplicateLoginKeepingExistingSession()) {
                         // The session that is already in the world stays and the newcomer is the one
                         // that is refused: closing the older session hands the world to whoever knocks
                         // last, so a player carrying loot loses it to a stranger reusing the nickname.
@@ -4152,7 +4162,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     break;
                 }
                 if (this.getUniqueId().equals(p.getUniqueId())) {
-                    if (this.server.isDuplicateLoginKeepingExistingSession()) {
+                    if (cn.nukkit.auth.UnifiedAccountGate.enabled() || this.server.isDuplicateLoginKeepingExistingSession()) {
                         this.server.getLogger().warning("Refused the login of " + this.username + ": "
                                 + p.getName() + " is already playing under identity " + this.getUniqueId());
                         this.close("", "disconnectionScreen.loggedinOtherLocation");
@@ -4169,7 +4179,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         CompoundTag nbt;
         File legacyDataFile = new File(server.getDataPath() + "players/" + lowerName + ".dat");
         File dataFile = new File(server.getDataPath() + "players/" + this.uuid.toString() + ".dat");
-        if (this.server.savePlayerDataByUuid) {
+        if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
+            // Explicitly migrated profiles only. Never fall back to another identity's data.
+            Optional<Server.NameEntry> previous = this.server.lookupNameEntry(lowerName);
+            if (!this.server.savePlayerDataByUuid || legacyDataFile.exists()
+                    || (previous.isPresent() && !previous.get().uuid().equals(this.uuid))) {
+                this.close("", "Account data requires an administrator-reviewed migration");
+                return;
+            }
+            nbt = this.server.getOfflinePlayerData(this.uuid, !dataFile.exists());
+        } else if (this.server.savePlayerDataByUuid) {
             if (!loginChainData.isXboxAuthed() && !dataFile.exists()) {
                 // The identity of unauthenticated players is no longer taken from the client, so
                 // data saved under their previous UUID has to follow them over — unless the name
@@ -7673,6 +7692,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public void close(TextContainer message, String reason, boolean notify, DisconnectFailReason failReason) {
+        try {
+            closeInternal(message, reason, notify, failReason);
+        } finally {
+            cn.nukkit.auth.UnifiedAccountGate.INSTANCE.release(unifiedAccountReservation, this);
+            unifiedAccountReservation = null;
+        }
+    }
+
+    private void closeInternal(TextContainer message, String reason, boolean notify, DisconnectFailReason failReason) {
         if (pendingLoginVerification != null) {
             pendingLoginVerification.cancel();
             pendingLoginVerification = null;
@@ -7693,7 +7721,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.connected = false;
             PlayerQuitEvent ev = null;
             try {
-                if (this.username != null && !this.username.isEmpty()) {
+                if (unifiedAccountAuthorized() && this.username != null && !this.username.isEmpty()) {
                     try {
                         this.server.getPluginManager().callEvent(ev = new PlayerQuitEvent(this, message, true, reason));
                     } catch (Throwable t) {
@@ -7811,6 +7839,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @param async save asynchronously
      */
     public void save(boolean async) {
+        if (!unifiedAccountAuthorized()) return;
         if (this.closed) {
             throw new IllegalStateException("Tried to save closed player");
         }
@@ -10114,7 +10143,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         // An Xbox login has its own profile and is not affected by an unfolded offline name.
-        String foldBlock = loginChainData.isXboxAuthed() ? null : this.server.profileFoldBlockReason(this.iusername);
+        String foldBlock = loginChainData.isXboxAuthed() && !cn.nukkit.auth.UnifiedAccountGate.enabled()
+                ? null : this.server.profileFoldBlockReason(this.iusername);
         if (foldBlock != null) {
             this.server.getLogger().warning("Refused the offline login of " + this.username + ": the player data "
                     + "saved under a padded spelling of this name was not folded at startup (" + foldBlock + ")");
@@ -10125,8 +10155,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         // 身份派生须在校验之后：名字清理后为空的登录已在上面被拒绝，派生异常才不会逃逸
         // Identity derivation must follow validation: names that clean to empty were
         // rejected above, so the derivation cannot throw past this point
-        this.uuid = loginChainData.getClientUUID(verifiedName);
-        this.rawUUID = Binary.writeUUID(this.uuid);
+        if (!cn.nukkit.auth.UnifiedAccountGate.enabled()) {
+            this.uuid = loginChainData.getClientUUID(verifiedName);
+            this.rawUUID = Binary.writeUUID(this.uuid);
+        }
 
         // 网易皮肤归属：登录链 uid 即皮肤拥有者，写入 Skin 供换肤与存档携带
         // NetEase skin ownership: the login-chain uid owns this skin; stored on Skin for later
@@ -10155,6 +10187,20 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 this.close("", "disconnectionScreen.notAuthenticated");
                 return;
             }
+        }
+
+        if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
+            UUID accountId = loginChainData.getClientUUID(verifiedName, true);
+            String verifiedXuid = loginChainData.isXboxAuthed() ? loginChainData.getXUID() : null;
+            var attempt = new cn.nukkit.auth.UnifiedAccountGate.Attempt(verifiedName, accountId,
+                    loginChainData.getClientUUID(), verifiedXuid, this.getRawSocketAddress());
+            if (!cn.nukkit.auth.UnifiedAccountGate.INSTANCE.authorizeAndReserve(attempt, this)) {
+                this.close("", "Local account authentication required or account already connected");
+                return;
+            }
+            this.unifiedAccountReservation = accountId;
+            this.uuid = accountId;
+            this.rawUUID = Binary.writeUUID(accountId);
         }
 
         PlayerPreLoginEvent playerPreLoginEvent;
@@ -10194,6 +10240,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     protected void processPreLogin() {
+        if (!unifiedAccountAuthorized()) {
+            this.close("", "Local account authentication required");
+            return;
+        }
         this.syncLoginVerified(true);
         this.syncLoginPhase(SessionLoginPhase.PRE_LOGIN);
         final Player playerInstance = this;
