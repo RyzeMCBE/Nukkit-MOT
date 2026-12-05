@@ -4295,12 +4295,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         Level level;
         if (isAuthStaging()) {
-            this.setLevel(authenticationStage);
+            level = authenticationStage;
+            this.setLevel(level);
         } else if (cn.nukkit.auth.LobbyAuthenticationBridge.isAuthWorld(this.server.getLevelByName(nbt.getString("Level")))) {
             this.close("", "Saved profile is in the reserved authentication world");
             return;
         } else if ((level = this.server.getLevelByName(nbt.getString("Level"))) == null || nbt.getShort("Health") < 1) {
             this.setLevel(this.server.getDefaultLevel());
+            level = this.level;
             nbt.putString("Level", this.level.getName());
             Position sp = this.level.getSpawnLocation();
             nbt.getList("Pos", DoubleTag.class)
@@ -4740,7 +4742,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
             String secretCommand = packet instanceof CommandRequestPacket command ? command.command
-                    : packet instanceof TextPacket chat && chat.type == TextPacket.TYPE_CHAT && chat.message.startsWith("/") ? chat.message : null;
+                    : packet instanceof TextPacket chat && chat.type == TextPacket.TYPE_CHAT && chat.message.stripLeading().startsWith("/") ? chat.message : null;
             if (cn.nukkit.auth.LobbyAuthenticationBridge.isCredentialCommand(secretCommand)) {
                 // Do not dispatch to the normal command map, packet events, chat, or trace logging.
                 if (this.loggedIn && this.spawned && isAuthStaging())
@@ -10378,6 +10380,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.SET_LOCAL_PLAYER_AS_INITIALIZED_PACKET)
                 || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.CLIENT_CACHE_STATUS_PACKET)
                 || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.CLIENT_CACHE_BLOB_STATUS_PACKET)
+                || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.SUB_CHUNK_REQUEST_PACKET)
                 || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.NETWORK_STACK_LATENCY_PACKET)
                 || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.PACKET_VIOLATION_WARNING_PACKET)
                 || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.BATCH_PACKET);
