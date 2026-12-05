@@ -1833,12 +1833,21 @@ public class Server {
         this.updatePlayerListData(new PlayerListPacket.Entry(uuid, entityId, name, skin, xboxUserId, Color.WHITE), players);
     }
 
-    private static boolean shouldPublishPlayerListEntry(Player viewer, UUID subjectId) {
-        // Never register a second self entry under the local-account UUID. Other clients
-        // still see the canonical UUID, and the normal non-unified login is unchanged.
-        return !viewer.hasUnifiedAccountListIdentity()
-                || viewer.getGameVersion().isNetEase()
-                || !subjectId.equals(viewer.getUniqueId());
+    private boolean shouldPublishPlayerListEntry(Player viewer, UUID subjectId) {
+        if (!subjectId.equals(viewer.getUniqueId()) || viewer.getGameVersion().isNetEase()
+                || viewer.isJavaClient()) {
+            return true;
+        }
+
+        // International Bedrock already has its local profile. A backend behind Waterdog
+        // can receive a different identity than the client originally used, even without
+        // LobbyCore's local account reservation. Never publish that second self entry.
+        // Preserve the normal direct login and the skin handshake for NetEase clients.
+        boolean forwardedByWaterdog = this.isWaterdogCapable()
+                && viewer.getLoginChainData() != null
+                && (viewer.getLoginChainData().getWaterdogXUID() != null
+                    || viewer.getLoginChainData().getWaterdogIP() != null);
+        return !viewer.hasUnifiedAccountListIdentity() && !forwardedByWaterdog;
     }
 
     public void updatePlayerListData(PlayerListPacket.Entry playerListEntry, Player[] players) {
