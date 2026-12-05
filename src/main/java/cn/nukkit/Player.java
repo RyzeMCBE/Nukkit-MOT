@@ -253,6 +253,45 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 && unifiedAccountReservation.equals(getUniqueId());
     }
 
+    /**
+     * International Bedrock 1.16+ owns its local profile row. Do not add a second
+     * server-side row for that same player, regardless of authentication or transport.
+     * The canonical UUID remains unchanged for persistence and other observers.
+     */
+    boolean shouldPublishPlayerListEntry(UUID subjectId) {
+        if (!Objects.equals(subjectId, getUniqueId()) || getGameVersion().isNetEase()
+                || isJavaClient()) {
+            return true;
+        }
+        if (this.protocol >= ProtocolInfo.v1_16_0) {
+            return false;
+        }
+        // Retain the previous behavior for older protocol versions.
+        boolean forwardedByWaterdog = this.server.isWaterdogCapable()
+                && this.loginChainData != null
+                && (this.loginChainData.getWaterdogXUID() != null
+                    || this.loginChainData.getWaterdogIP() != null);
+        return !hasUnifiedAccountListIdentity() && !forwardedByWaterdog;
+    }
+
+    /** Filter ADD entries per recipient, without modifying a shared packet or other players. */
+    PlayerListPacket filterLocalPlayerListAdd(PlayerListPacket packet) {
+        if (packet.type != PlayerListPacket.TYPE_ADD
+                || shouldPublishPlayerListEntry(getUniqueId())) {
+            return packet;
+        }
+        PlayerListPacket.Entry[] entries = Arrays.stream(packet.entries)
+                .filter(entry -> !Objects.equals(entry.uuid, getUniqueId())
+                        && (getId() <= 0 || entry.entityId != getId()))
+                .toArray(PlayerListPacket.Entry[]::new);
+        if (entries.length == packet.entries.length) return packet;
+        if (entries.length == 0) return null;
+        PlayerListPacket filtered = (PlayerListPacket) packet.clone();
+        filtered.entries = entries;
+        filtered.isEncoded = false;
+        return filtered;
+    }
+
     private boolean unifiedAccountAuthorized() {
         return !cn.nukkit.auth.UnifiedAccountGate.enabled()
                 || (!isAuthStaging() && cn.nukkit.auth.UnifiedAccountGate.INSTANCE.owns(unifiedAccountReservation, this));
@@ -2072,6 +2111,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (ev.isCancelled()) {
                 return false;
             }
+        }
+
+        if (packet instanceof PlayerListPacket playerListPacket) {
+            packet = filterLocalPlayerListAdd(playerListPacket);
+            if (packet == null) return false;
         }
 
         if (chunkGuard != null && !this.isChunkSubmissionContextCurrent(chunkGuard.sourceLevel,
