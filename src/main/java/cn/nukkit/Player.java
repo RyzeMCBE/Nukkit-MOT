@@ -654,15 +654,15 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean isWhitelisted() {
-        return this.server.isWhitelisted(this.username.toLowerCase(Locale.ROOT));
+        return this.server.isWhitelisted((cn.nukkit.utils.ExactNameIdentity.enabled() ? this.username : this.username.toLowerCase(Locale.ROOT)));
     }
 
     @Override
     public void setWhitelisted(boolean value) {
         if (value) {
-            this.server.addWhitelist(this.username.toLowerCase(Locale.ROOT));
+            this.server.addWhitelist((cn.nukkit.utils.ExactNameIdentity.enabled() ? this.username : this.username.toLowerCase(Locale.ROOT)));
         } else {
-            this.server.removeWhitelist(this.username.toLowerCase(Locale.ROOT));
+            this.server.removeWhitelist((cn.nukkit.utils.ExactNameIdentity.enabled() ? this.username : this.username.toLowerCase(Locale.ROOT)));
         }
     }
 
@@ -4124,7 +4124,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     protected void processLogin() {
-        String lowerName = this.username.toLowerCase(Locale.ROOT);
+        String lowerName = (cn.nukkit.utils.ExactNameIdentity.enabled() ? this.username : this.username.toLowerCase(Locale.ROOT));
         if (!this.server.isWhitelisted(lowerName)) {
             this.kick(PlayerKickEvent.Reason.NOT_WHITELISTED, server.whitelistReason);
             return;
@@ -4139,7 +4139,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         for (Player p : new ArrayList<>(this.server.playerList.values())) {
             if (p != this && p.username != null) {
-                if (p.username.equalsIgnoreCase(this.username)) {
+                if (cn.nukkit.utils.ExactNameIdentity.enabled() ? p.username.equals(this.username) : p.username.equalsIgnoreCase(this.username)) {
                     if (this.server.isDuplicateLoginKeepingExistingSession()) {
                         // The session that is already in the world stays and the newcomer is the one
                         // that is refused: closing the older session hands the world to whoever knocks
@@ -4169,7 +4169,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         CompoundTag nbt;
         File legacyDataFile = new File(server.getDataPath() + "players/" + lowerName + ".dat");
         File dataFile = new File(server.getDataPath() + "players/" + this.uuid.toString() + ".dat");
-        if (this.server.savePlayerDataByUuid) {
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            nbt = this.server.getOfflinePlayerData(this.username, true);
+        } else if (this.server.savePlayerDataByUuid) {
             if (!loginChainData.isXboxAuthed() && !dataFile.exists()) {
                 // The identity of unauthenticated players is no longer taken from the client, so
                 // data saved under their previous UUID has to follow them over — unless the name
@@ -10108,13 +10110,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
+        if (cn.nukkit.utils.ExactNameIdentity.enabled() && (!cn.nukkit.utils.ExactNameIdentity.valid(rawVerifiedName) || !rawVerifiedName.equals(verifiedName))) valid = false;
         if (!valid || Objects.equals(this.iusername, "rcon") || Objects.equals(this.iusername, "console")) {
             this.close("", "disconnectionScreen.invalidName");
             return;
         }
 
         // An Xbox login has its own profile and is not affected by an unfolded offline name.
-        String foldBlock = loginChainData.isXboxAuthed() ? null : this.server.profileFoldBlockReason(this.iusername);
+        String foldBlock = cn.nukkit.utils.ExactNameIdentity.enabled() || loginChainData.isXboxAuthed() ? null : this.server.profileFoldBlockReason(this.iusername);
         if (foldBlock != null) {
             this.server.getLogger().warning("Refused the offline login of " + this.username + ": the player data "
                     + "saved under a padded spelling of this name was not folded at startup (" + foldBlock + ")");
@@ -10125,7 +10128,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         // 身份派生须在校验之后：名字清理后为空的登录已在上面被拒绝，派生异常才不会逃逸
         // Identity derivation must follow validation: names that clean to empty were
         // rejected above, so the derivation cannot throw past this point
-        this.uuid = loginChainData.getClientUUID(verifiedName);
+        this.uuid = cn.nukkit.utils.ExactNameIdentity.enabled() ? cn.nukkit.utils.ExactNameIdentity.transportId(verifiedName) : loginChainData.getClientUUID(verifiedName);
         this.rawUUID = Binary.writeUUID(this.uuid);
 
         // 网易皮肤归属：登录链 uid 即皮肤拥有者，写入 Skin 供换肤与存档携带

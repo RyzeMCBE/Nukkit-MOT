@@ -15,6 +15,8 @@ public class PlayerMetadataStore extends MetadataStore {
         if (!(player instanceof IPlayer)) {
             throw new IllegalArgumentException("Argument must be an IPlayer instance");
         }
-        return (((IPlayer) player).getName() + ':' + metadataKey).toLowerCase(Locale.ROOT);
+        String name = ((IPlayer) player).getName();
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) return name + ':' + metadataKey.toLowerCase(Locale.ROOT);
+        return (name + ':' + metadataKey).toLowerCase(Locale.ROOT);
     }
 }

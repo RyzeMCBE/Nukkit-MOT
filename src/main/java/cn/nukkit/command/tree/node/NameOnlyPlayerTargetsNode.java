@@ -32,7 +32,7 @@ public class NameOnlyPlayerTargetsNode extends ParamNode<List<NameOnlyPlayerTarg
             if (!targets.isEmpty()) value = targets;
             else error("commands.generic.noTargetMatch");
         } else {
-            value = List.of(new Target(server, arg, server.getPlayerExact(arg.toLowerCase(Locale.ROOT))));
+            value = List.of(new Target(server, arg, server.getPlayerExact(arg)));
         }
     }
 
@@ -43,7 +43,7 @@ public class NameOnlyPlayerTargetsNode extends ParamNode<List<NameOnlyPlayerTarg
         }
 
         public boolean isOp() {
-            return resolved == null ? server.isOp(name.toLowerCase(Locale.ROOT)) : resolved.isOp();
+            return resolved == null ? server.isOp(name) : resolved.isOp();
         }
 
         public void setOp(boolean value) {
@@ -52,8 +52,8 @@ public class NameOnlyPlayerTargetsNode extends ParamNode<List<NameOnlyPlayerTarg
                 return;
             }
             if (value != isOp()) {
-                if (value) server.addOp(name.toLowerCase(Locale.ROOT));
-                else server.removeOp(name.toLowerCase(Locale.ROOT));
+                if (value) server.addOp(name);
+                else server.removeOp(name);
             }
         }
 

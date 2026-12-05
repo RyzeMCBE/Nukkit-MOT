@@ -21,11 +21,21 @@ public class BanList {
     private LinkedHashMap<String, BanEntry> list = new LinkedHashMap<>();
 
     private final String file;
+    private final boolean exactNames;
 
     private boolean enable = true;
 
     public BanList(String file) {
+        this(file, false);
+    }
+
+    public BanList(String file, boolean exactNames) {
         this.file = file;
+        this.exactNames = exactNames;
+    }
+
+    private String key(String name) {
+        return exactNames ? name : name.toLowerCase(Locale.ROOT);
     }
 
     public boolean isEnable() {
@@ -47,12 +57,12 @@ public class BanList {
         } else {
             this.removeExpired();
 
-            return this.list.containsKey(name.toLowerCase(Locale.ROOT));
+            return this.list.containsKey(key(name));
         }
     }
 
     public void add(BanEntry entry) {
-        this.list.put(entry.getName(), entry);
+        this.list.put(key(entry.getName()), entry);
         this.save();
     }
 
@@ -69,7 +79,7 @@ public class BanList {
     }
 
     public BanEntry addBan(String target, String reason, Date expireDate, String source) {
-        BanEntry entry = new BanEntry(target);
+        BanEntry entry = new BanEntry(target, exactNames);
         entry.setSource(source != null ? source : entry.getSource());
         entry.setExpirationDate(expireDate);
         entry.setReason(reason != null ? reason : entry.getReason());
@@ -80,7 +90,7 @@ public class BanList {
     }
 
     public void remove(String name) {
-        name = name.toLowerCase(Locale.ROOT);
+        name = key(name);
         if (this.list.containsKey(name)) {
             this.list.remove(name);
             this.save();
@@ -108,8 +118,8 @@ public class BanList {
 
                 LinkedList<TreeMap<String, String>> list = new Gson().fromJson(Utils.readFile(this.file), new LinkedListTypeToken());
                 for (TreeMap<String, String> map : list) {
-                    BanEntry entry = BanEntry.fromMap(map);
-                    this.list.put(entry.getName(), entry);
+                    BanEntry entry = BanEntry.fromMap(map, exactNames);
+                    this.list.put(key(entry.getName()), entry);
                 }
             }
         } catch (IOException e) {

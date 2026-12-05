@@ -809,9 +809,9 @@ public class Server {
         this.scoreboardManager = new ScoreboardManager(new JSONScoreboardStorage(this.dataPath + "scoreboard.json"));
         this.tickingAreaManager = new SimpleTickingAreaManager(new JSONTickingAreaStorage(this.dataPath + "worlds/"));
 
-        this.operators = new Config(this.dataPath + "ops.txt", Config.ENUM);
-        this.whitelist = new Config(this.dataPath + "white-list.txt", Config.ENUM);
-        this.banByName = new BanList(this.dataPath + "banned-players.json");
+        this.operators = new Config(this.dataPath + (cn.nukkit.utils.ExactNameIdentity.enabled() ? "ops-exact.txt" : "ops.txt"), Config.ENUM);
+        this.whitelist = new Config(this.dataPath + (cn.nukkit.utils.ExactNameIdentity.enabled() ? "white-list-exact.txt" : "white-list.txt"), Config.ENUM);
+        this.banByName = new BanList(this.dataPath + (cn.nukkit.utils.ExactNameIdentity.enabled() ? "banned-players-exact.json" : "banned-players.json"), cn.nukkit.utils.ExactNameIdentity.enabled());
         this.banByName.load();
         this.banByIP = new BanList(this.dataPath + "banned-ips.json");
         this.banByIP.load();
@@ -2498,7 +2498,8 @@ public class Server {
     }
 
     Optional<NameEntry> lookupNameEntry(String name) {
-        byte[] nameBytes = name.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+        if (cn.nukkit.utils.ExactNameIdentity.enabled() && !cn.nukkit.utils.ExactNameIdentity.valid(name)) return Optional.empty();
+        byte[] nameBytes = (cn.nukkit.utils.ExactNameIdentity.enabled() ? cn.nukkit.utils.ExactNameIdentity.lookupKey(name) : name.toLowerCase(Locale.ROOT)).getBytes(StandardCharsets.UTF_8);
         byte[] entryBytes = nameLookup.get(nameBytes);
         if (entryBytes == null) {
             return Optional.empty();
@@ -2524,13 +2525,26 @@ public class Server {
     }
 
     void updateName(UUID uuid, String name, boolean xboxAuthed) {
-        byte[] nameBytes = name.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            if (!cn.nukkit.utils.ExactNameIdentity.transportId(name).equals(uuid)) throw new IllegalArgumentException("Unexpected exact-name protocol ID");
+            String previous = exactNameFor(uuid);
+            if (previous != null && !previous.equals(name)) throw new IllegalStateException("Exact-name protocol ID collision");
+            nameLookup.put(cn.nukkit.utils.ExactNameIdentity.reverseKey(uuid).getBytes(StandardCharsets.UTF_8), name.getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] nameBytes = (cn.nukkit.utils.ExactNameIdentity.enabled() ? cn.nukkit.utils.ExactNameIdentity.lookupKey(name) : name.toLowerCase(Locale.ROOT)).getBytes(StandardCharsets.UTF_8);
         nameLookup.put(nameBytes, encodeNameEntry(uuid,
                 xboxAuthed ? NameProvenance.XBOX_AUTHED : NameProvenance.OFFLINE));
     }
 
+    private String exactNameFor(UUID uuid) {
+        byte[] stored = nameLookup.get(cn.nukkit.utils.ExactNameIdentity.reverseKey(uuid).getBytes(StandardCharsets.UTF_8));
+        if (stored == null) return null;
+        String name = new String(stored, StandardCharsets.UTF_8);
+        return cn.nukkit.utils.ExactNameIdentity.valid(name) && cn.nukkit.utils.ExactNameIdentity.transportId(name).equals(uuid) ? name : null;
+    }
+
     public IPlayer getOfflinePlayer(final String name) {
-        IPlayer result = this.getPlayerExact(name.toLowerCase(Locale.ROOT));
+        IPlayer result = this.getPlayerExact(name);
         if (result != null) {
             return result;
         }
@@ -2546,6 +2560,10 @@ public class Server {
             return onlinePlayer.get();
         }
 
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            String name = exactNameFor(uuid);
+            return name == null ? new OfflinePlayer(this, uuid) : new OfflinePlayer(this, uuid, name);
+        }
         return new OfflinePlayer(this, uuid);
     }
 
@@ -2554,6 +2572,10 @@ public class Server {
     }
 
     public CompoundTag getOfflinePlayerData(UUID uuid, boolean create) {
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            String name = exactNameFor(uuid);
+            return name == null ? null : getOfflinePlayerData(name, create);
+        }
         return getOfflinePlayerDataInternal(uuid.toString(), true, create);
     }
 
@@ -2562,6 +2584,17 @@ public class Server {
     }
 
     public CompoundTag getOfflinePlayerData(String name, boolean create) {
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            if (!cn.nukkit.utils.ExactNameIdentity.valid(name)) return null;
+            String key = cn.nukkit.utils.ExactNameIdentity.profileKey(name);
+            flushPendingPlayerDataSaves(key);
+            CompoundTag data = getOfflinePlayerDataInternal(key, true, create);
+            if (data != null && data.contains("NameTag") && !name.equals(data.getString("NameTag"))) {
+                log.warn("Refused mismatched exact-name profile for " + name);
+                return null;
+            }
+            return data;
+        }
         if (this.savePlayerDataByUuid) {
             Optional<UUID> uuid = lookupName(name);
             return getOfflinePlayerDataInternal(uuid.map(UUID::toString).orElse(name), true, create);
@@ -2604,6 +2637,7 @@ public class Server {
         } catch (IOException e) {
             log.warn(this.getLanguage().translateString("nukkit.data.playerCorrupted", name));
             log.throwing(e);
+            if (cn.nukkit.utils.ExactNameIdentity.enabled() && cn.nukkit.utils.ExactNameIdentity.isProfileKey(name)) return null;
             create = true;
         } finally {
             if (dataStream.isPresent()) {
@@ -2753,10 +2787,23 @@ public class Server {
     }
 
     public void saveOfflinePlayerData(UUID uuid, CompoundTag tag, boolean async) {
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            String name = exactNameFor(uuid);
+            if (name == null) throw new IllegalArgumentException("Unknown exact-name protocol ID");
+            saveOfflinePlayerData(name, tag, async);
+            return;
+        }
         this.saveOfflinePlayerData(uuid.toString(), tag, async);
     }
 
     public void saveOfflinePlayerData(String name, CompoundTag tag, boolean async) {
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            String key = cn.nukkit.utils.ExactNameIdentity.profileKey(name);
+            // Flush older accepted async saves before the current one, then persist under the same exact key.
+            flushPendingPlayerDataSaves(key);
+            saveOfflinePlayerData(key, tag, false, true);
+            return;
+        }
         if (this.savePlayerDataByUuid) {
             Optional<UUID> uuid = lookupName(name);
             saveOfflinePlayerData(uuid.map(UUID::toString).orElse(name), tag, async, true);
@@ -2902,6 +2949,7 @@ public class Server {
      * @return Player or null
      */
     public Player getPlayer(String name) {
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) return getPlayerExact(name);
         Player found = null;
         name = name.toLowerCase(Locale.ROOT);
         int delta = Integer.MAX_VALUE;
@@ -2929,7 +2977,7 @@ public class Server {
      */
     public Player getPlayerExact(String name) {
         for (Player player : this.getOnlinePlayers().values()) {
-            if (player.getName().equalsIgnoreCase(name)) {
+            if (cn.nukkit.utils.ExactNameIdentity.enabled() ? player.getName().equals(name) : player.getName().equalsIgnoreCase(name)) {
                 return player;
             }
         }
@@ -2944,6 +2992,10 @@ public class Server {
      * @return matching players
      */
     public Player[] matchPlayer(String partialName) {
+        if (cn.nukkit.utils.ExactNameIdentity.enabled()) {
+            Player exact = getPlayerExact(partialName);
+            return exact == null ? Player.EMPTY_ARRAY : new Player[]{exact};
+        }
         partialName = partialName.toLowerCase(Locale.ROOT);
         List<Player> matchedPlayer = new ArrayList<>();
         for (Player player : this.getOnlinePlayers().values()) {
@@ -3623,7 +3675,7 @@ public class Server {
      * @param name player name
      */
     public void addOp(String name) {
-        this.operators.set(name.toLowerCase(Locale.ROOT), true);
+        this.operators.set(cn.nukkit.utils.ExactNameIdentity.enabled() ? cn.nukkit.utils.ExactNameIdentity.requireValid(name) : name.toLowerCase(Locale.ROOT), true);
         Player player = this.getPlayerExact(name);
         if (player != null) {
             player.recalculatePermissions();
@@ -3637,7 +3689,7 @@ public class Server {
      * @param name player name
      */
     public void removeOp(String name) {
-        this.operators.remove(name.toLowerCase(Locale.ROOT));
+        this.operators.remove(cn.nukkit.utils.ExactNameIdentity.enabled() ? cn.nukkit.utils.ExactNameIdentity.requireValid(name) : name.toLowerCase(Locale.ROOT));
         Player player = this.getPlayerExact(name);
         if (player != null) {
             player.recalculatePermissions();
@@ -3651,7 +3703,7 @@ public class Server {
      * @param name player name
      */
     public void addWhitelist(String name) {
-        this.whitelist.set(name.toLowerCase(Locale.ROOT), true);
+        this.whitelist.set(cn.nukkit.utils.ExactNameIdentity.enabled() ? cn.nukkit.utils.ExactNameIdentity.requireValid(name) : name.toLowerCase(Locale.ROOT), true);
         this.whitelist.save(true);
     }
 
@@ -3661,7 +3713,7 @@ public class Server {
      * @param name player name
      */
     public void removeWhitelist(String name) {
-        this.whitelist.remove(name.toLowerCase(Locale.ROOT));
+        this.whitelist.remove(cn.nukkit.utils.ExactNameIdentity.enabled() ? cn.nukkit.utils.ExactNameIdentity.requireValid(name) : name.toLowerCase(Locale.ROOT));
         this.whitelist.save(true);
     }
 
@@ -3669,7 +3721,7 @@ public class Server {
      * @return true when a duplicate login refuses the newcomer and keeps the session already in the world
      */
     public boolean isDuplicateLoginKeepingExistingSession() {
-        return this.keepExistingSessionOnDuplicateLogin;
+        return cn.nukkit.utils.ExactNameIdentity.enabled() || this.keepExistingSessionOnDuplicateLogin;
     }
 
     /**
@@ -3679,7 +3731,7 @@ public class Server {
      * @return is whitelisted or whitelist is not enabled
      */
     public boolean isWhitelisted(String name) {
-        return !this.hasWhitelist() || this.operators.exists(name, true) || this.whitelist.exists(name, true);
+        return !this.hasWhitelist() || this.operators.exists(name, !cn.nukkit.utils.ExactNameIdentity.enabled()) || this.whitelist.exists(name, !cn.nukkit.utils.ExactNameIdentity.enabled());
     }
 
     public void setWhitelisted(boolean value) {
@@ -3693,7 +3745,7 @@ public class Server {
      * @return is operator
      */
     public boolean isOp(String name) {
-        return name != null && this.operators.exists(name, true);
+        return name != null && this.operators.exists(name, !cn.nukkit.utils.ExactNameIdentity.enabled());
     }
 
     /**
@@ -4237,7 +4289,7 @@ public class Server {
 
         // Player
         this.shouldSavePlayerData = config.playerSettings().savePlayerData();
-        this.savePlayerDataByUuid = config.playerSettings().savePlayerDataByUuid();
+        this.savePlayerDataByUuid = !cn.nukkit.utils.ExactNameIdentity.enabled() && config.playerSettings().savePlayerDataByUuid();
         this.personaSkins = config.playerSettings().personaSkins();
         this.skinChangeCooldown = config.playerSettings().skinChangeCooldown();
         this.doNotLimitSkinGeometry = config.playerSettings().doNotLimitSkinGeometry();

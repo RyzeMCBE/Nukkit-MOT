@@ -23,7 +23,11 @@ public class BanEntry {
     private String reason = "Banned";
 
     public BanEntry(String name) {
-        this.name = name.toLowerCase(Locale.ROOT);
+        this(name, false);
+    }
+
+    public BanEntry(String name, boolean exactNames) {
+        this.name = exactNames ? name : name.toLowerCase(Locale.ROOT);
         this.creationDate = new Date();
     }
 
@@ -79,7 +83,11 @@ public class BanEntry {
     }
 
     public static BanEntry fromMap(Map<String, String> map) {
-        BanEntry banEntry = new BanEntry(map.get("name"));
+        return fromMap(map, false);
+    }
+
+    public static BanEntry fromMap(Map<String, String> map, boolean exactNames) {
+        BanEntry banEntry = new BanEntry(map.get("name"), exactNames);
         try {
             banEntry.setCreationDate(new SimpleDateFormat(format).parse(map.get("creationDate")));
             banEntry.setExpirationDate(!map.get("expireDate").equals("Forever") ? new SimpleDateFormat(format).parse(map.get("expireDate")) : null);

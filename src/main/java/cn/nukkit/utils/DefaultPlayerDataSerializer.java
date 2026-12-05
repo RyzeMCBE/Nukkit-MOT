@@ -42,6 +42,10 @@ public class DefaultPlayerDataSerializer implements PlayerDataSerializer {
     public OutputStream write(String name, UUID uuid) throws IOException {
         Preconditions.checkNotNull(name, "name");
         File file = new File(getPlayersDirectory(), name + ".dat");
+        if (ExactNameIdentity.isProfileKey(name) && !file.getParentFile().isDirectory()
+                && !file.getParentFile().mkdirs() && !file.getParentFile().isDirectory()) {
+            throw new IOException("Cannot create exact-name profile directory");
+        }
         return new FileOutputStream(file);
     }
 
