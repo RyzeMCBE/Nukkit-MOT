@@ -1693,14 +1693,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     return;
                 }
 
-                PlayerChunkRequestEvent ev = new PlayerChunkRequestEvent(this, chunkX, chunkZ);
-                this.server.getPluginManager().callEvent(ev);
-                if (!this.connected || this.level != sourceLevel || this.chunkDeliveryEpoch != sourceEpoch
-                        || this.chunkOrderEpoch != sourceOrderEpoch) {
-                    return;
-                }
-                if (!ev.isCancelled()) {
+                if (isAuthStaging()) {
                     sourceLevel.requestChunk(chunkX, chunkZ, this);
+                } else {
+                    PlayerChunkRequestEvent ev = new PlayerChunkRequestEvent(this, chunkX, chunkZ);
+                    this.server.getPluginManager().callEvent(ev);
+                    if (!this.connected || this.level != sourceLevel || this.chunkDeliveryEpoch != sourceEpoch
+                            || this.chunkOrderEpoch != sourceOrderEpoch) {
+                        return;
+                    }
+                    if (!ev.isCancelled()) sourceLevel.requestChunk(chunkX, chunkZ, this);
                 }
             }
         }
@@ -4045,6 +4047,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 return;
             }
             if (!this.connected || !this.loggedIn) return;
+            if (this.level != authenticationStage) {
+                this.close("", "Authentication world changed");
+                return;
+            }
         } else if (!this.isOnline()) {
             return;
         }
