@@ -3490,7 +3490,8 @@ public abstract class Entity extends Location implements Metadatable {
     private void close(boolean callDespawnEvent) {
         if (!this.closed) {
             this.closed = true;
-            if (callDespawnEvent && !(this instanceof Player player && player.isAuthStaging())) {
+            if (callDespawnEvent && !(this instanceof Player player
+                    && (player.isAuthStaging() || player.isAuthPromotionInProgress()))) {
                 this.server.getPluginManager().callEvent(new EntityDespawnEvent(this));
             }
             this.published = false;

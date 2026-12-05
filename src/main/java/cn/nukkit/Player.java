@@ -225,6 +225,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private Level authenticationStage;
     private boolean authPromotionInProgress;
     private boolean authPromotionHub;
+    private int authPromotionDimension;
     public boolean isAuthPromotionInProgress() { return authPromotionInProgress; }
     public boolean isAuthStaging() { return authenticationStage != null; }
     private long authMovementCorrectionAt;
@@ -4366,6 +4367,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     .add(2, new DoubleTag("2", sp.z));
         } else {
             this.setLevel(level);
+        }
+
+        if (promoting && this.level.getDimension() != authPromotionDimension) {
+            this.close("", "Authentication transition requires a destination in the same dimension");
+            return;
         }
 
         if (nbt.contains("SpawnLevel")) {
@@ -10365,6 +10371,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.unifiedAccountReservation = accountId;
         this.authPromotionInProgress = true;
         this.authPromotionHub = hub;
+        this.authPromotionDimension = this.authenticationStage.getDimension();
         this.uuid = accountId;
         this.rawUUID = Binary.writeUUID(accountId);
         if (!fireVerifiedPreLogin()) return false;
@@ -10397,6 +10404,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     owner.permanentWindows.clear();
                     owner.topWindow = null;
                     owner.detachAuthenticationShell();
+                    // The shell used zero speed. Restore the base speed before loading real effects.
+                    owner.setMovementSpeed(DEFAULT_SPEED, false);
                     owner.setSkin(event.getSkin());
                     cn.nukkit.auth.LobbyAuthenticationBridge.leave(owner);
                     owner.authenticationStage = null;
@@ -10446,6 +10455,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.resetClientMovement();
         this.sendPosition(this.getLocation(), MovePlayerPacket.MODE_RESET);
         this.authPromotionInProgress = false;
+        this.server.getPluginManager().callEvent(new EntitySpawnEvent(this));
+        if (!this.connected) return;
         this.doFirstSpawn();
         if (!this.connected) return;
         this.sendCommandData();
