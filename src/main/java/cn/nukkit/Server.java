@@ -2544,7 +2544,7 @@ public class Server {
     }
 
     public IPlayer getOfflinePlayer(final String name) {
-        IPlayer result = this.getPlayerExact(name);
+        IPlayer result = this.getPlayerExact(cn.nukkit.utils.ExactNameIdentity.enabled() ? name : name.toLowerCase(Locale.ROOT));
         if (result != null) {
             return result;
         }

@@ -111,7 +111,7 @@ public class OfflinePlayer implements IPlayer {
 
     @Override
     public boolean isOp() {
-        return this.server.isOp(this.getName());
+        return this.server.isOp(cn.nukkit.utils.ExactNameIdentity.enabled() ? this.getName() : this.getName().toLowerCase(Locale.ROOT));
     }
 
     @Override
@@ -126,9 +126,9 @@ public class OfflinePlayer implements IPlayer {
         }
 
         if (value) {
-            this.server.addOp(this.getName());
+            this.server.addOp(cn.nukkit.utils.ExactNameIdentity.enabled() ? this.getName() : this.getName().toLowerCase(Locale.ROOT));
         } else {
-            this.server.removeOp(this.getName());
+            this.server.removeOp(cn.nukkit.utils.ExactNameIdentity.enabled() ? this.getName() : this.getName().toLowerCase(Locale.ROOT));
         }
     }
 
@@ -148,15 +148,15 @@ public class OfflinePlayer implements IPlayer {
 
     @Override
     public boolean isWhitelisted() {
-        return this.server.isWhitelisted(this.getName());
+        return this.server.isWhitelisted(cn.nukkit.utils.ExactNameIdentity.enabled() ? this.getName() : this.getName().toLowerCase(Locale.ROOT));
     }
 
     @Override
     public void setWhitelisted(boolean value) {
         if (value) {
-            this.server.addWhitelist(this.getName());
+            this.server.addWhitelist(cn.nukkit.utils.ExactNameIdentity.enabled() ? this.getName() : this.getName().toLowerCase(Locale.ROOT));
         } else {
-            this.server.removeWhitelist(this.getName());
+            this.server.removeWhitelist(cn.nukkit.utils.ExactNameIdentity.enabled() ? this.getName() : this.getName().toLowerCase(Locale.ROOT));
         }
     }
 

@@ -91,6 +91,26 @@ class NameOnlyPlayerTargetsNodeTest {
         }
     }
 
+    @Test void exactModeDoesNotResolveOrGrantToAnotherCapitalization() {
+        Fixture f = new Fixture();
+        Player different = mock(Player.class);
+        when(different.getName()).thenReturn("ryzemc");
+        when(f.server.getOnlinePlayers()).thenReturn(Map.of(new UUID(1, 2), different));
+        when(f.server.getPlayerExact(anyString())).thenCallRealMethod();
+        try (var global = mockStatic(Server.class);
+             var identity = mockStatic(cn.nukkit.utils.ExactNameIdentity.class, CALLS_REAL_METHODS)) {
+            identity.when(cn.nukkit.utils.ExactNameIdentity::enabled).thenReturn(true);
+            global.when(Server::getInstance).thenReturn(f.server);
+            f.fill("RyzeMC");
+            var target = f.targets().get(0);
+            assertNull(target.resolved());
+            target.setOp(true);
+            verify(f.server).addOp("RyzeMC");
+            verify(f.server, never()).addOp("ryzemc");
+            verify(different, never()).setOp(anyBoolean());
+        }
+    }
+
     @Test void selectorsRetainPlayerObjectsAndFilterNonPlayers() throws Exception {
         Fixture f = new Fixture();
         Player player = mock(Player.class);
