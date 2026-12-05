@@ -786,11 +786,12 @@ class PlayerSkinLifecycleTest {
         viewer.sentSkins.add(subject.getUniqueId());
     }
 
-    @Test
-    void unifiedAccountDoesNotPublishItsOwnCanonicalEntryButOtherPlayersSeeIt() {
-        RecordingPlayer subject = newPlayer(GameVersion.V1_21_124, "subject-skin");
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = GameVersion.class, names = {"V1_16_220", "V1_21_124"})
+    void unifiedAccountDoesNotPublishItsOwnCanonicalEntryButOtherPlayersSeeIt(GameVersion version) {
+        RecordingPlayer subject = newPlayer(version, "subject-skin");
         subject.unifiedListIdentity = true;
-        RecordingPlayer other = newPlayer(GameVersion.V1_21_124, "other-skin");
+        RecordingPlayer other = newPlayer(version, "other-skin");
         this.playerList.put(other.getUniqueId(), other);
 
         this.server.addOnlinePlayer(subject);
@@ -813,6 +814,10 @@ class PlayerSkinLifecycleTest {
         assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
 
         subject.sentPackets.clear();
+        this.server.updatePlayerListData(new PlayerListPacket.Entry(subject.getUniqueId(), subject.getId(),
+                subject.getDisplayName(), subject.getSkin()), new Player[]{subject, other});
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(subject.sentPackets.isEmpty());
         subject.setDisplayName("Updated rank display");
         assertTrue(subject.sentPackets.stream().noneMatch(PlayerListPacket.class::isInstance));
     }
