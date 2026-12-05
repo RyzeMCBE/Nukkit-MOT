@@ -8,7 +8,7 @@ class UnifiedNameMappingTest {
     @Test
     void refusesCorruptionAndConflictingLegacyMappings() {
         UUID expected = UUID.randomUUID();
-        assertTrue(Server.unifiedNameMappingMatches(null, expected));
+        assertTrue(Server.unifiedNameMappingMatches((byte[]) null, expected));
         assertTrue(Server.unifiedNameMappingMatches(
                 Server.encodeNameEntry(expected, Server.NameProvenance.OFFLINE), expected));
         assertTrue(Server.unifiedNameMappingMatches(
