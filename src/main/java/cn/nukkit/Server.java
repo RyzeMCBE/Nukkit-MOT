@@ -1833,8 +1833,20 @@ public class Server {
         this.updatePlayerListData(new PlayerListPacket.Entry(uuid, entityId, name, skin, xboxUserId, Color.WHITE), players);
     }
 
+    private static boolean shouldPublishPlayerListEntry(Player viewer, UUID subjectId) {
+        // Never register a second self entry under the local-account UUID. Other clients
+        // still see the canonical UUID, and the normal non-unified login is unchanged.
+        return !viewer.hasUnifiedAccountListIdentity()
+                || viewer.getGameVersion().isNetEase()
+                || !subjectId.equals(viewer.getUniqueId());
+    }
+
     public void updatePlayerListData(PlayerListPacket.Entry playerListEntry, Player[] players) {
-        for (Player viewer : players) {
+        Player[] recipients = Arrays.stream(players)
+                .filter(viewer -> shouldPublishPlayerListEntry(viewer, playerListEntry.uuid))
+                .toArray(Player[]::new);
+        if (recipients.length == 0) return;
+        for (Player viewer : recipients) {
             if (viewer.getGameVersion().isNetEase() && viewer.sentSkins.contains(playerListEntry.uuid)) {
                 PlayerListPacket remove = new PlayerListPacket();
                 remove.type = PlayerListPacket.TYPE_REMOVE;
@@ -1848,7 +1860,7 @@ public class Server {
         PlayerListPacket pk = new PlayerListPacket();
         pk.type = PlayerListPacket.TYPE_ADD;
         pk.entries = new PlayerListPacket.Entry[]{playerListEntry};
-        Server.broadcastPacket(players, pk); // This is sent "directly" so it always gets thru before possible TYPE_REMOVE packet for NPCs etc.
+        Server.broadcastPacket(recipients, pk); // This is sent "directly" so it always gets thru before possible TYPE_REMOVE packet for NPCs etc.
     }
 
     public void removePlayerListData(UUID uuid) {
@@ -1877,6 +1889,7 @@ public class Server {
     public void sendFullPlayerListData(Player player) {
         if (player.isAuthStaging()) return;
         PlayerListPacket.Entry[] array = this.playerList.values().stream()
+                .filter(p -> shouldPublishPlayerListEntry(player, p.getUniqueId()))
                 .filter(p -> player.sentSkins.add(p.getUniqueId()))
                 .map(p -> new PlayerListPacket.Entry(
                         p.getUniqueId(),

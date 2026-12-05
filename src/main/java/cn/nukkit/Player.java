@@ -242,6 +242,17 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                     || (this.networkSession != null && this.networkSession.getState() != null
                         && this.networkSession.getState().getSecurity().isEncryptionEnabled()));
     }
+    /**
+     * The persistent local-account UUID is independent of the client's own profile identity.
+     * International Bedrock already shows its local player; adding this UUID to its own
+     * player list can create a second row. Keep other observers and NetEase skin handshakes
+     * on their existing paths.
+     */
+    boolean hasUnifiedAccountListIdentity() {
+        return !isAuthStaging() && unifiedAccountReservation != null
+                && unifiedAccountReservation.equals(getUniqueId());
+    }
+
     private boolean unifiedAccountAuthorized() {
         return !cn.nukkit.auth.UnifiedAccountGate.enabled()
                 || (!isAuthStaging() && cn.nukkit.auth.UnifiedAccountGate.INSTANCE.owns(unifiedAccountReservation, this));

@@ -37,6 +37,7 @@ class PlayerSkinLifecycleTest {
         this.server = MockServer.get();
         this.playerList = installPlayerList(this.server);
         doCallRealMethod().when(this.server).addOnlinePlayer(any(Player.class));
+        doCallRealMethod().when(this.server).sendFullPlayerListData(any(Player.class));
         doCallRealMethod().when(this.server).updatePlayerListData(
                 any(PlayerListPacket.Entry.class), any(Player[].class));
         doCallRealMethod().when(this.server).removePlayerListData(
@@ -785,6 +786,50 @@ class PlayerSkinLifecycleTest {
         viewer.sentSkins.add(subject.getUniqueId());
     }
 
+    @Test
+    void unifiedAccountDoesNotPublishItsOwnCanonicalEntryButOtherPlayersSeeIt() {
+        RecordingPlayer subject = newPlayer(GameVersion.V1_21_124, "subject-skin");
+        subject.unifiedListIdentity = true;
+        RecordingPlayer other = newPlayer(GameVersion.V1_21_124, "other-skin");
+        this.playerList.put(other.getUniqueId(), other);
+
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentPackets.isEmpty());
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+        assertEquals(1, other.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries))
+                .filter(entry -> entry.uuid.equals(subject.getUniqueId())).count());
+        assertTrue(other.sentSkins.contains(subject.getUniqueId()));
+        assertSame(subject, this.playerList.get(subject.getUniqueId()));
+
+        this.server.sendFullPlayerListData(subject);
+        var entries = subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries)).map(entry -> entry.uuid).toList();
+        assertEquals(List.of(other.getUniqueId()), entries);
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+
+        subject.sentPackets.clear();
+        subject.setDisplayName("Updated rank display");
+        assertTrue(subject.sentPackets.stream().noneMatch(PlayerListPacket.class::isInstance));
+    }
+
+    @Test
+    void unifiedNetEasePreservesExistingSelfSkinHandshake() {
+        RecordingPlayer subject = newPlayer(GameVersion.V1_21_124_NETEASE, "netease-skin");
+        subject.unifiedListIdentity = true;
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries))
+                .anyMatch(entry -> entry.uuid.equals(subject.getUniqueId())));
+    }
+
     private RecordingPlayer newPlayer(GameVersion gameVersion, String skinId) {
         SourceInterface source = mock(SourceInterface.class);
         when(source.getSession(any(InetSocketAddress.class))).thenReturn(mock(NetworkPlayerSession.class));
@@ -841,6 +886,12 @@ class PlayerSkinLifecycleTest {
 
         private final List<DataPacket> sentPackets = new ArrayList<>();
         private boolean preLoginProcessed;
+        private boolean unifiedListIdentity;
+
+        @Override
+        boolean hasUnifiedAccountListIdentity() {
+            return unifiedListIdentity;
+        }
 
         private RecordingPlayer(SourceInterface source) {
             super(source, 1L, new InetSocketAddress("127.0.0.1", 19132));
