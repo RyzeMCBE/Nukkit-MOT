@@ -385,6 +385,9 @@ public class Network {
                             pk.decode();
                         }
                     } catch (Exception e) {
+                        if (cn.nukkit.auth.UnifiedAccountGate.enabled()
+                                && (pk instanceof cn.nukkit.network.protocol.CommandRequestPacket || pk instanceof cn.nukkit.network.protocol.TextPacket))
+                            throw new IllegalStateException("Unable to decode authentication-capable packet");
                         if (log.isTraceEnabled()) {
                             log.trace("Dumping Packet\n{}", ByteBufUtil.prettyHexDump(Unpooled.wrappedBuffer(buf)));
                         }

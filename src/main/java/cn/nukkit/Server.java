@@ -1777,6 +1777,7 @@ public class Server {
 
     @Deprecated
     public void onPlayerCompleteLoginSequence(Player player) {
+        if (player.isAuthStaging()) return;
         this.playerList.put(player.getUniqueId(), player);
         this.updatePlayerListData(player.getUniqueId(), player.getId(), player.getDisplayName(), player.getSkin(), player.getLoginChainData().getXUID());
     }
@@ -1786,6 +1787,7 @@ public class Server {
     }
 
     public void addOnlinePlayer(Player player) {
+        if (player.isAuthStaging()) return;
         this.playerList.put(player.getUniqueId(), player);
         PlayerListPacket.Entry entry = new PlayerListPacket.Entry(player.getUniqueId(), player.getId(), player.getDisplayName(), player.getSkin(), player.getLoginChainData().getXUID(), player.getLocatorBarColor());
         Player[] viewers = this.playerList.values().stream()
@@ -1873,6 +1875,7 @@ public class Server {
     }
 
     public void sendFullPlayerListData(Player player) {
+        if (player.isAuthStaging()) return;
         PlayerListPacket.Entry[] array = this.playerList.values().stream()
                 .filter(p -> player.sentSkins.add(p.getUniqueId()))
                 .map(p -> new PlayerListPacket.Entry(
@@ -2641,6 +2644,14 @@ public class Server {
     }
 
     private CompoundTag getOfflinePlayerDataInternal(String name, boolean runEvent, boolean create) {
+        return getOfflinePlayerDataInternal(name, runEvent, create, false);
+    }
+
+    CompoundTag getUnifiedPlayerData(UUID id, boolean create) {
+        return getOfflinePlayerDataInternal(id.toString(), true, create, true);
+    }
+
+    private CompoundTag getOfflinePlayerDataInternal(String name, boolean runEvent, boolean create, boolean strict) {
         Preconditions.checkNotNull(name, "name");
 
         PlayerDataSerializeEvent event = new PlayerDataSerializeEvent(name, playerDataSerializer);
@@ -2663,6 +2674,7 @@ public class Server {
         } catch (IOException e) {
             log.warn(this.getLanguage().translateString("nukkit.data.playerCorrupted", name));
             log.throwing(e);
+            if (strict) return null;
             create = true;
         } finally {
             if (dataStream.isPresent()) {
@@ -2675,16 +2687,25 @@ public class Server {
         }
         CompoundTag nbt = null;
         if (create) {
-            Position spawn = this.getDefaultLevel().getSafeSpawn();
+            nbt = createDefaultPlayerData(this.getDefaultLevel());
+
+            this.saveOfflinePlayerData(name, nbt, true, runEvent);
+        }
+        return nbt;
+    }
+
+    /** Creates an in-memory profile; does not read or write player files. */
+    CompoundTag createDefaultPlayerData(Level world) {
+            Position spawn = world.getSafeSpawn();
             long time = System.currentTimeMillis();
-            nbt = new CompoundTag()
+            return new CompoundTag()
                     .putLong("firstPlayed", time / 1000)
                     .putLong("lastPlayed", time / 1000)
                     .putList(new ListTag<DoubleTag>("Pos")
                             .add(new DoubleTag("0", spawn.x))
                             .add(new DoubleTag("1", spawn.y))
                             .add(new DoubleTag("2", spawn.z)))
-                    .putString("Level", this.getDefaultLevel().getName())
+                    .putString("Level", world.getName())
                     .putList(new ListTag<>("Inventory"))
                     .putCompound("Achievements", new CompoundTag())
                     .putInt("playerGameType", this.getGamemode())
@@ -2700,10 +2721,14 @@ public class Server {
                     .putShort("Air", 300)
                     .putBoolean("OnGround", true)
                     .putBoolean("Invulnerable", false);
+    }
 
-            this.saveOfflinePlayerData(name, nbt, true, runEvent);
-        }
-        return nbt;
+    boolean canRegisterUnifiedName(String name, UUID id) {
+        String key = name.toLowerCase(Locale.ROOT);
+        return nameLookup.get(key.getBytes(StandardCharsets.UTF_8)) == null
+                && !isOp(name)
+                && !new File(dataPath, "players/" + key + ".dat").exists()
+                && !new File(dataPath, "players/" + id + ".dat").exists();
     }
 
     /**

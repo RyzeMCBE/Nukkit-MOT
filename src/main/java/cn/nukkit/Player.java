@@ -222,6 +222,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public boolean loggedIn = false;
     protected boolean loginVerified = false;
     private UUID unifiedAccountReservation;
+    private Level authenticationStage;
+    public boolean isAuthStaging() { return authenticationStage != null; }
+    public boolean canRegisterUnifiedAccount() {
+        return isAuthStaging() && this.server.canRegisterUnifiedName(this.username,
+                loginChainData.getClientUUID(this.username, true));
+    }
+    public boolean hasSecureLocalAccountTransport() {
+        return !server.isWaterdogCapable() && isLoginKeyProven()
+                && (this.networkSession instanceof NetherNetPlayerSession
+                    || (this.networkSession != null && this.networkSession.getState() != null
+                        && this.networkSession.getState().getSecurity().isEncryptionEnabled()));
+    }
     private boolean unifiedAccountAuthorized() {
         return !cn.nukkit.auth.UnifiedAccountGate.enabled()
                 || cn.nukkit.auth.UnifiedAccountGate.INSTANCE.owns(unifiedAccountReservation, this);
@@ -850,6 +862,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public void spawnTo(Player player) {
+        if (isAuthStaging() || player.isAuthStaging()) return;
         if (this.spawned && player.spawned &&
                 this.isAlive() && player.isAlive()
                 && player.getLevel() == this.level && player.canSee(this) &&
@@ -931,7 +944,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean isOnline() {
-        return this.connected && this.loggedIn;
+        return this.connected && this.loggedIn && !isAuthStaging();
     }
 
     @Override
@@ -1060,6 +1073,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         Map<String, CommandDataVersions> data = new HashMap<>();
 
         for (Command command : this.server.getCommandMap().getCommands().values()) {
+            if (isAuthStaging() && !cn.nukkit.auth.LobbyAuthenticationBridge.isCredentialCommand(command.getName())) continue;
             //1.20.0+客户端自带help命令
             if (this.protocol >= ProtocolInfo.v1_20_0_23) {
                 if (command instanceof HelpCommand || "help".equalsIgnoreCase(command.getName())) {
@@ -1082,7 +1096,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public Map<String, PermissionAttachmentInfo> getEffectivePermissions() {
-        return this.perm.getEffectivePermissions();
+        return unifiedAccountAuthorized() && this.perm != null ? this.perm.getEffectivePermissions() : Collections.emptyMap();
     }
 
     public Player(SourceInterface interfaz, Long clientID, InetSocketAddress socketAddress) {
@@ -1701,13 +1715,23 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.sendPlayStatus(PlayStatusPacket.PLAYER_SPAWN);
 
             if (protocol <= ProtocolInfo.v1_5_0) {
-                this.server.getPluginManager().callEvent(new PlayerLocallyInitializedEvent(this));
+                if (!isAuthStaging()) this.server.getPluginManager().callEvent(new PlayerLocallyInitializedEvent(this));
             }
         }
     }
 
     protected void doFirstSpawn() {
         this.locallyInitialized = true;
+
+        if (isAuthStaging()) {
+            if (this.spawned) return;
+            this.spawned = true;
+            this.teleportPosition = null;
+            this.sendMovementSpeed();
+            this.sendCommandData();
+            cn.nukkit.auth.LobbyAuthenticationBridge.joined(this);
+            return;
+        }
 
         if (this.spawned) {
             return;
@@ -2012,7 +2036,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         packet.protocol = this.protocol;
         packet.gameVersion = this.gameVersion;
 
-        if (server.callDataPkSendEv) {
+        if (!isAuthStaging() && server.callDataPkSendEv) {
             DataPacketSendEvent ev = new DataPacketSendEvent(this, packet);
             this.server.getPluginManager().callEvent(ev);
             if (ev.isCancelled()) {
@@ -3566,6 +3590,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean onUpdate(int currentTick) {
+        if (isAuthStaging()) return this.connected;
         if (!this.loggedIn) {
             return false;
         }
@@ -4014,11 +4039,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     public void checkNetwork() {
         this.drainChunkRetries();
 
-        if (this.protocol < ProtocolInfo.v1_16_100 && !this.isOnline()) {
-            return;
-        }
-
-        if (!this.isOnline()) {
+        if (isAuthStaging()) {
+            if (!cn.nukkit.auth.LobbyAuthenticationBridge.validStage(this)) {
+                this.close("", "Authentication timeout");
+                return;
+            }
+            if (!this.connected || !this.loggedIn) return;
+        } else if (!this.isOnline()) {
             return;
         }
 
@@ -4130,7 +4157,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     protected void processLogin() {
-        if (!unifiedAccountAuthorized()) {
+        if (!unifiedAccountAuthorized() && !isAuthStaging()) {
             this.close("", "Local account authentication required");
             return;
         }
@@ -4179,14 +4206,18 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         CompoundTag nbt;
         File legacyDataFile = new File(server.getDataPath() + "players/" + lowerName + ".dat");
         File dataFile = new File(server.getDataPath() + "players/" + this.uuid.toString() + ".dat");
-        if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
+        if (isAuthStaging()) {
+            nbt = this.server.createDefaultPlayerData(authenticationStage);
+            nbt.putShort("Health", 20).putBoolean("Invulnerable", true);
+            nbt.putInt("playerGameType", Player.ADVENTURE);
+        } else if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
             // Explicitly migrated profiles only. Never fall back to another identity's data.
             if (!this.server.savePlayerDataByUuid || legacyDataFile.exists()
                     || !this.server.unifiedNameMappingMatches(lowerName, this.uuid)) {
                 this.close("", "Account data requires an administrator-reviewed migration");
                 return;
             }
-            nbt = this.server.getOfflinePlayerData(this.uuid, !dataFile.exists());
+            nbt = this.server.getUnifiedPlayerData(this.uuid, !dataFile.exists());
         } else if (this.server.savePlayerDataByUuid) {
             if (!loginChainData.isXboxAuthed() && !dataFile.exists()) {
                 // The identity of unauthenticated players is no longer taken from the client, so
@@ -4231,7 +4262,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
 
-        if (loginChainData.isXboxAuthed() || !server.xboxAuth) {
+        if (!isAuthStaging() && (loginChainData.isXboxAuthed() || !server.xboxAuth)) {
             server.updateName(this.uuid, this.username, loginChainData.isXboxAuthed());
         }
 
@@ -4241,7 +4272,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
         this.setExperience(nbt.getInt("EXP"), nbt.getInt("expLevel"));
 
-        if (this.server.getForceGamemode()) {
+        if (isAuthStaging()) {
+            this.gamemode = Player.ADVENTURE;
+        } else if (this.server.getForceGamemode()) {
             this.gamemode = this.server.getGamemode();
             nbt.putInt("playerGameType", this.gamemode);
         } else {
@@ -4261,7 +4294,12 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         this.noClip = isSpectator();
 
         Level level;
-        if ((level = this.server.getLevelByName(nbt.getString("Level"))) == null || nbt.getShort("Health") < 1) {
+        if (isAuthStaging()) {
+            this.setLevel(authenticationStage);
+        } else if (cn.nukkit.auth.LobbyAuthenticationBridge.isAuthWorld(this.server.getLevelByName(nbt.getString("Level")))) {
+            this.close("", "Saved profile is in the reserved authentication world");
+            return;
+        } else if ((level = this.server.getLevelByName(nbt.getString("Level"))) == null || nbt.getShort("Health") < 1) {
             this.setLevel(this.server.getDefaultLevel());
             nbt.putString("Level", this.level.getName());
             Position sp = this.level.getSpawnLocation();
@@ -4323,7 +4361,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             nbt.putString("XUID", xuid == null || xuid.isEmpty() ? "authenticated" : xuid);
         }
 
-        if (this.server.getAutoSave()) {
+        if (!isAuthStaging() && this.server.getAutoSave()) {
             if (this.server.savePlayerDataByUuid) {
                 this.server.saveOfflinePlayerData(this.uuid, nbt, true);
             } else {
@@ -4395,11 +4433,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             return;
         }
 
-        PlayerLoginEvent ev;
-        this.server.getPluginManager().callEvent(ev = new PlayerLoginEvent(this, "Plugin reason"));
-        if (ev.isCancelled()) {
-            this.close(this.getLeaveMessage(), ev.getKickMessage());
-            return;
+        if (!isAuthStaging()) {
+            PlayerLoginEvent ev;
+            this.server.getPluginManager().callEvent(ev = new PlayerLoginEvent(this, "Plugin reason"));
+            if (ev.isCancelled()) {
+                this.close(this.getLeaveMessage(), ev.getKickMessage());
+                return;
+            }
         }
 
         if (this.protocol < ProtocolInfo.v1_2_0) {
@@ -4698,10 +4738,23 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             packet.gameVersion = this.gameVersion;
         }
 
-        DataPacketReceiveEvent ev = new DataPacketReceiveEvent(this, packet);
-        this.server.getPluginManager().callEvent(ev);
-        if (ev.isCancelled()) {
-            return;
+        if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
+            String secretCommand = packet instanceof CommandRequestPacket command ? command.command
+                    : packet instanceof TextPacket chat && chat.type == TextPacket.TYPE_CHAT && chat.message.startsWith("/") ? chat.message : null;
+            if (cn.nukkit.auth.LobbyAuthenticationBridge.isCredentialCommand(secretCommand)) {
+                // Do not dispatch to the normal command map, packet events, chat, or trace logging.
+                if (this.loggedIn && this.spawned && isAuthStaging())
+                    cn.nukkit.auth.LobbyAuthenticationBridge.command(this, secretCommand);
+                else if (this.loggedIn && !isAuthStaging()) this.sendMessage("Ya has iniciado sesión.");
+                return;
+            }
+            if (isAuthStaging() && this.loggedIn && !isAuthenticationShellPacket(pid)) return;
+        }
+
+        if (!isAuthStaging()) {
+            DataPacketReceiveEvent ev = new DataPacketReceiveEvent(this, packet);
+            this.server.getPluginManager().callEvent(ev);
+            if (ev.isCancelled()) return;
         }
 
         if (Nukkit.DEBUG > 2 /*&& !server.isIgnoredPacket(packet.getClass())*/) {
@@ -4856,7 +4909,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                         this.syncShouldLogin(true);
                         this.syncLoginPhase(SessionLoginPhase.READY_TO_LOGIN);
 
-                        if (this.preLoginEventTask.isFinished()) {
+                        if (isAuthStaging()) {
+                            this.completeLoginSequence();
+                        } else if (this.preLoginEventTask != null && this.preLoginEventTask.isFinished()) {
                             this.preLoginEventTask.onCompletion(server);
                         }
                         break;
@@ -7637,6 +7692,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public void spawnToAll() {
+        if (isAuthStaging()) return;
         // 在1.20.0中同一tick连续执行despawnFromAll和spawnToAll会导致玩家移动不可见
         if (this.server.getTick() == this.lastDespawnFromAllTick) {
             this.needSpawnToAll = true;
@@ -7694,6 +7750,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         try {
             closeInternal(message, reason, notify, failReason);
         } finally {
+            if (isAuthStaging()) cn.nukkit.auth.LobbyAuthenticationBridge.leave(this);
             cn.nukkit.auth.UnifiedAccountGate.INSTANCE.release(unifiedAccountReservation, this);
             unifiedAccountReservation = null;
         }
@@ -8402,6 +8459,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean attack(EntityDamageEvent source) {
+        if (isAuthStaging()) { source.setCancelled(); return false; }
         if (!this.isAlive()) {
             return false;
         }
@@ -8715,6 +8773,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     @Override
     public boolean teleport(Location location, TeleportCause cause) {
+        if (cn.nukkit.auth.LobbyAuthenticationBridge.isAuthWorld(location.getLevel())) return false;
         if (!this.isOnline()) {
             return false;
         }
@@ -10233,15 +10292,30 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
 
     protected void processPreLogin() {
         if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
-            if (!this.connected || this.preLoginEventTask != null || unifiedAccountAuthorized()) return;
-            // For RakNet this runs after the encryption response; NetherNet identity binding
-            // was checked before entering this phase. The provider still needs local proof.
+            if (!this.connected || this.preLoginEventTask != null || unifiedAccountAuthorized() || isAuthStaging()) return;
+            // This point is after the transport key proof, never just a client-supplied name.
+            if (!hasSecureLocalAccountTransport()) {
+                this.close("", "Secure direct connection required for local authentication");
+                return;
+            }
             UUID accountId = loginChainData.getClientUUID(this.username, true);
             String verifiedXuid = loginChainData.isXboxAuthed() ? loginChainData.getXUID() : null;
             var attempt = new cn.nukkit.auth.UnifiedAccountGate.Attempt(this.username, accountId,
-                    loginChainData.getClientUUID(), verifiedXuid, this.getRawSocketAddress());
+                    loginChainData.getClientUUID(), verifiedXuid, this.getRawSocketAddress(),
+                    loginChainData.getIdentityPublicKey());
             if (!cn.nukkit.auth.UnifiedAccountGate.INSTANCE.authorizeAndReserve(attempt, this)) {
-                this.close("", "Local account authentication required or account already connected");
+                Level shell = cn.nukkit.auth.LobbyAuthenticationBridge.begin(this, accountId);
+                if (shell == null) {
+                    this.close("", "Local account authentication unavailable or account already connected");
+                    return;
+                }
+                this.authenticationStage = shell;
+                this.uuid = UUID.randomUUID();
+                this.rawUUID = Binary.writeUUID(this.uuid);
+                this.syncLoginVerified(true);
+                this.syncLoginPhase(SessionLoginPhase.PRE_LOGIN);
+                this.loginDataProcessed = true;
+                this.processLogin();
                 return;
             }
             this.unifiedAccountReservation = accountId;
@@ -10297,6 +10371,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         };
 
         this.server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, this.preLoginEventTask);
+    }
+
+    static boolean isAuthenticationShellPacket(int packetId) {
+        return packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.REQUEST_CHUNK_RADIUS_PACKET)
+                || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.SET_LOCAL_PLAYER_AS_INITIALIZED_PACKET)
+                || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.CLIENT_CACHE_STATUS_PACKET)
+                || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.CLIENT_CACHE_BLOB_STATUS_PACKET)
+                || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.NETWORK_STACK_LATENCY_PACKET)
+                || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.PACKET_VIOLATION_WARNING_PACKET)
+                || packetId == ProtocolInfo.toNewProtocolID(ProtocolInfo.BATCH_PACKET);
     }
 
     static boolean isPreLoginVerifiedPacketAllowed(SessionLoginPhase phase, int packetId) {

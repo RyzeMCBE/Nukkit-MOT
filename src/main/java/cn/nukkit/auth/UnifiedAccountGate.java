@@ -17,7 +17,11 @@ public final class UnifiedAccountGate {
     public static final UnifiedAccountGate INSTANCE = new UnifiedAccountGate();
 
     public record Attempt(String name, UUID accountId, UUID originalId,
-                          String verifiedXuid, InetSocketAddress address) {}
+                          String verifiedXuid, InetSocketAddress address, String identityKey) {
+        public Attempt(String name, UUID accountId, UUID originalId, String verifiedXuid, InetSocketAddress address) {
+            this(name, accountId, originalId, verifiedXuid, address, null);
+        }
+    }
 
     @FunctionalInterface
     public interface Provider {
@@ -58,6 +62,10 @@ public final class UnifiedAccountGate {
 
     public synchronized void release(UUID id, Object connection) {
         if (id != null && active.get(id) == connection) active.remove(id);
+    }
+
+    public synchronized boolean reserved(UUID id) {
+        return active.containsKey(id);
     }
 
     public synchronized boolean owns(UUID id, Object connection) {

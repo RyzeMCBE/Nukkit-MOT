@@ -805,7 +805,8 @@ public abstract class Entity extends Location implements Metadatable {
             this.lastUpdate = this.server.getTick();
             this.published = true;
 
-            this.server.getPluginManager().callEvent(new EntitySpawnEvent(this));
+            if (!(this instanceof Player player && player.isAuthStaging()))
+                this.server.getPluginManager().callEvent(new EntitySpawnEvent(this));
 
             this.scheduleUpdate();
         } catch (RuntimeException | Error e) {
@@ -3465,7 +3466,7 @@ public abstract class Entity extends Location implements Metadatable {
     private void close(boolean callDespawnEvent) {
         if (!this.closed) {
             this.closed = true;
-            if (callDespawnEvent) {
+            if (callDespawnEvent && !(this instanceof Player player && player.isAuthStaging())) {
                 this.server.getPluginManager().callEvent(new EntityDespawnEvent(this));
             }
             this.published = false;
