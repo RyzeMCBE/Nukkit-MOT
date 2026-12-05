@@ -2509,6 +2509,49 @@ public class Server {
         return entry != null && expected.equals(entry.uuid());
     }
 
+    /**
+     * Read-only index snapshot for an operator-reviewed migration. Call during maintenance
+     * with player saves/logins quiesced. Invalid keys/records are reported rather than removed.
+     */
+    public cn.nukkit.auth.NameUuidMigrationAudit.Report previewUnifiedNameMigration() throws IOException {
+        var entries = new ArrayList<cn.nukkit.auth.NameUuidMigrationAudit.Entry>();
+        var invalid = new ArrayList<String>();
+        try (var iterator = nameLookup.iterator()) {
+            iterator.seekToFirst();
+            while (iterator.hasNext()) {
+                var item = iterator.next();
+                String name;
+                try {
+                    name = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(item.getKey())).toString();
+                } catch (java.nio.charset.CharacterCodingException badKey) {
+                    invalid.add(java.util.HexFormat.of().formatHex(item.getKey()));
+                    continue;
+                }
+                NameEntry record = decodeNameEntry(item.getValue());
+                if (record == null || name.isBlank()) {
+                    invalid.add(java.util.HexFormat.of().formatHex(item.getKey()));
+                    continue;
+                }
+                entries.add(new cn.nukkit.auth.NameUuidMigrationAudit.Entry(name, record.uuid(), record.provenance().name()));
+            }
+        }
+        Set<UUID> saved = new LinkedHashSet<>();
+        Set<String> legacy = new LinkedHashSet<>();
+        File[] files = new File(dataPath, "players").listFiles((directory, name) -> name.endsWith(".dat"));
+        if (files == null) throw new IOException("Could not enumerate player files");
+        for (File file : files) {
+            String key = file.getName().substring(0, file.getName().length() - 4);
+            try {
+                UUID id = UUID.fromString(key);
+                if (!id.toString().equalsIgnoreCase(key)) throw new IllegalArgumentException("noncanonical UUID");
+                saved.add(id);
+            } catch (IllegalArgumentException notUuid) {
+                legacy.add(file.getName());
+            }
+        }
+        return cn.nukkit.auth.NameUuidMigrationAudit.preview(entries, saved, legacy, invalid);
+    }
+
     public Optional<UUID> lookupName(String name) {
         return lookupNameEntry(name).map(NameEntry::uuid);
     }
