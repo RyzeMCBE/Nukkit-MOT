@@ -822,6 +822,50 @@ class PlayerSkinLifecycleTest {
         assertTrue(subject.sentPackets.stream().noneMatch(PlayerListPacket.class::isInstance));
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = GameVersion.class, names = {"V1_16_220", "V1_21_124"})
+    void waterdogBackendSuppressesOnlyLocalSelfEntryWithoutLobbyCore(GameVersion version) {
+        when(this.server.isWaterdogCapable()).thenReturn(true);
+        RecordingPlayer subject = newPlayer(version, "proxy-skin");
+        when(subject.getLoginChainData().getWaterdogXUID()).thenReturn("");
+        RecordingPlayer other = newPlayer(version, "other-skin");
+        this.playerList.put(other.getUniqueId(), other);
+
+        assertFalse(subject.hasUnifiedAccountListIdentity());
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentPackets.isEmpty());
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(other.sentSkins.contains(subject.getUniqueId()));
+        assertSame(subject, this.playerList.get(subject.getUniqueId()));
+
+        this.server.sendFullPlayerListData(subject);
+        var entries = subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries)).map(entry -> entry.uuid).toList();
+        assertEquals(List.of(other.getUniqueId()), entries);
+
+        subject.sentPackets.clear();
+        this.server.updatePlayerListData(new PlayerListPacket.Entry(subject.getUniqueId(), subject.getId(),
+                subject.getDisplayName(), subject.getSkin()), new Player[]{subject, other});
+        assertTrue(subject.sentPackets.isEmpty());
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+    }
+
+    @Test
+    void waterdogBackendPreservesNetEaseSelfSkinHandshake() {
+        when(this.server.isWaterdogCapable()).thenReturn(true);
+        RecordingPlayer subject = newPlayer(GameVersion.V1_21_124_NETEASE, "netease-proxy-skin");
+        when(subject.getLoginChainData().getWaterdogXUID()).thenReturn("");
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries))
+                .anyMatch(entry -> entry.uuid.equals(subject.getUniqueId())));
+    }
+
     @Test
     void unifiedNetEasePreservesExistingSelfSkinHandshake() {
         RecordingPlayer subject = newPlayer(GameVersion.V1_21_124_NETEASE, "netease-skin");
