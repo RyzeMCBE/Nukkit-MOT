@@ -700,6 +700,30 @@ public abstract class Entity extends Location implements Metadatable {
     }
 
     protected final void init(FullChunk chunk, CompoundTag nbt) {
+        init(chunk, nbt, false);
+    }
+
+    /** Detach the temporary shell; the client runtime entity ID must remain unchanged. */
+    protected final void detachAuthenticationShell() {
+        if (!(this instanceof Player player) || !player.isAuthStaging() || !init || !initEntity || closed)
+            throw new IllegalStateException("Not an initialized authentication shell");
+        this.despawnFromAll();
+        if (this.chunk != null) this.chunk.removeEntity(this);
+        if (this.level != null) this.level.removeEntity(this);
+        this.chunk = null;
+        this.effects.clear();
+        this.published = false;
+        this.init = false;
+        this.initEntity = false;
+    }
+
+    protected final void initAuthenticatedProfile(FullChunk chunk, CompoundTag nbt) {
+        if (!(this instanceof Player player) || !player.isAuthPromotionInProgress() || id == 0)
+            throw new IllegalStateException("No authenticated profile transition");
+        init(chunk, nbt, true);
+    }
+
+    private void init(FullChunk chunk, CompoundTag nbt, boolean preserveRuntimeId) {
         if (chunk == null || chunk.getProvider() == null) {
             throw new ChunkException("Invalid garbage Chunk given to Entity");
         }
@@ -713,7 +737,7 @@ public abstract class Entity extends Location implements Metadatable {
         this.collisionHelper = new CollisionHelper(this);
         this.temporalVector = new Vector3();
 
-        if (Server.getInstance().netEaseMode) {
+        if (!preserveRuntimeId && Server.getInstance().netEaseMode) {
             // 2^31 - 2^33 给网易uid预留使用
             if (entityCount >= Integer.MAX_VALUE && entityCount < Integer.MAX_VALUE * 4L) {
                 entityCount = Integer.MAX_VALUE * 4L;
@@ -726,7 +750,7 @@ public abstract class Entity extends Location implements Metadatable {
                 this.id = entityCount;
             }
             entityCount++;
-        } else {
+        } else if (!preserveRuntimeId) {
             this.id = entityCount++;
         }
 
@@ -805,7 +829,7 @@ public abstract class Entity extends Location implements Metadatable {
             this.lastUpdate = this.server.getTick();
             this.published = true;
 
-            if (!(this instanceof Player player && player.isAuthStaging()))
+            if (!(this instanceof Player player && (player.isAuthStaging() || player.isAuthPromotionInProgress())))
                 this.server.getPluginManager().callEvent(new EntitySpawnEvent(this));
 
             this.scheduleUpdate();

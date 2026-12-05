@@ -24,6 +24,7 @@ public final class LobbyAuthenticationBridge {
     private final AccountReconnectProofs proofs = new AccountReconnectProofs(System::nanoTime,
             TimeUnit.SECONDS.toNanos(45), 1024);
     private AutoCloseable registration;
+    private UnifiedAccountGate.Attempt promotionAttempt;
     private LobbyAuthenticationBridge(Level level, BiConsumer<Player, String> commands,
                                       Consumer<Player> joined, Consumer<Player> disconnected) {
         this.level = level; this.commands = commands; this.joined = joined; this.disconnected = disconnected;
@@ -41,7 +42,7 @@ public final class LobbyAuthenticationBridge {
         var bridge = new LobbyAuthenticationBridge(level, Objects.requireNonNull(commands),
                 Objects.requireNonNull(joined), Objects.requireNonNull(disconnected));
         bridge.registration = UnifiedAccountGate.INSTANCE.install(attempt ->
-                bridge.proofs.consume(attempt.accountId(), attempt.identityKey()));
+                attempt == bridge.promotionAttempt || bridge.proofs.consume(attempt.accountId(), attempt.identityKey()));
         instance = bridge;
         return () -> {
             if (instance != bridge) return;
@@ -102,7 +103,32 @@ public final class LobbyAuthenticationBridge {
         return command.equals("login") || command.equals("register");
     }
 
-    /** Called only by the installed trusted plugin after successful MySQL verification. */
+    /** Same-connection completion after the installed trusted plugin verifies the password. */
+    public static boolean completeInPlace(Player player, boolean hub) {
+        var bridge = instance;
+        if (bridge == null || !player.getServer().isPrimaryThread() || !validStage(player)
+                || !player.isConnected() || !player.isAuthStaging() || !player.hasSecureLocalAccountTransport()
+                || player.isAuthPromotionInProgress()) return false;
+        UUID id = EncryptionUtils.deriveOfflineIdentity(player.getName());
+        var chain = player.getLoginChainData();
+        var attempt = new UnifiedAccountGate.Attempt(player.getName(), id, chain.getClientUUID(),
+                chain.isXboxAuthed() ? chain.getXUID() : null, player.getRawSocketAddress(), chain.getIdentityPublicKey());
+        boolean accepted;
+        bridge.promotionAttempt = attempt;
+        try { accepted = UnifiedAccountGate.INSTANCE.authorizeAndReserve(attempt, player); }
+        finally { bridge.promotionAttempt = null; }
+        if (!accepted) return false;
+        try {
+            if (player.promoteAuthenticatedAccount(id, hub)) return true;
+        } catch (RuntimeException | Error failure) {
+            player.getServer().getLogger().logException(failure);
+        }
+        UnifiedAccountGate.INSTANCE.release(id, player);
+        player.close("", "Unable to initialize authenticated profile");
+        return false;
+    }
+
+    /** Legacy compatibility: called only by the installed trusted plugin after successful MySQL verification. */
     public static boolean complete(Player player) {
         return complete(player, "", 0);
     }

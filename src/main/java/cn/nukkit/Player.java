@@ -223,6 +223,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     protected boolean loginVerified = false;
     private UUID unifiedAccountReservation;
     private Level authenticationStage;
+    private boolean authPromotionInProgress;
+    private boolean authPromotionHub;
+    public boolean isAuthPromotionInProgress() { return authPromotionInProgress; }
     public boolean isAuthStaging() { return authenticationStage != null; }
     private long authMovementCorrectionAt;
     public String getUnifiedRegistrationStatus() {
@@ -240,7 +243,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
     private boolean unifiedAccountAuthorized() {
         return !cn.nukkit.auth.UnifiedAccountGate.enabled()
-                || cn.nukkit.auth.UnifiedAccountGate.INSTANCE.owns(unifiedAccountReservation, this);
+                || (!isAuthStaging() && cn.nukkit.auth.UnifiedAccountGate.INSTANCE.owns(unifiedAccountReservation, this));
     }
     private int unverifiedPackets;
     protected boolean loginPacketReceived;
@@ -4176,6 +4179,10 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     protected void processLogin() {
+        processLogin(false);
+    }
+
+    private void processLogin(boolean promoting) {
         if (!unifiedAccountAuthorized() && !isAuthStaging()) {
             this.close("", "Local account authentication required");
             return;
@@ -4288,6 +4295,25 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             server.updateName(this.uuid, this.username, loginChainData.isXboxAuthed());
         }
 
+        if (promoting && authPromotionHub) {
+            Level hub = this.server.getDefaultLevel();
+            if (hub == null) {
+                this.close("", "Default hub unavailable");
+                return;
+            }
+            Position spawn = hub.getSafeSpawn();
+            nbt.putString("Level", hub.getName());
+            nbt.putList(new ListTag<DoubleTag>("Pos")
+                    .add(new DoubleTag("0", spawn.x)).add(new DoubleTag("1", spawn.y))
+                    .add(new DoubleTag("2", spawn.z)));
+        }
+        if (promoting) {
+            this.achievements.clear();
+            this.fogStack.clear();
+            this.spawnPosition = null;
+            this.spawnBlockPosition = null;
+            this.keepMovement = false;
+        }
         this.playedBefore = (nbt.getLong("lastPlayed") - nbt.getLong("firstPlayed")) > 1;
 
         nbt.putString("NameTag", this.username);
@@ -4392,7 +4418,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             nbt.putString("XUID", xuid == null || xuid.isEmpty() ? "authenticated" : xuid);
         }
 
-        if (!isAuthStaging() && this.server.getAutoSave()) {
+        if (!promoting && !isAuthStaging() && this.server.getAutoSave()) {
             if (this.server.savePlayerDataByUuid) {
                 this.server.saveOfflinePlayerData(this.uuid, nbt, true);
             } else {
@@ -4400,11 +4426,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             }
         }
 
-        this.sendPlayStatus(PlayStatusPacket.LOGIN_SUCCESS);
+        if (!promoting) this.sendPlayStatus(PlayStatusPacket.LOGIN_SUCCESS);
 
         ListTag<DoubleTag> posList = nbt.getList("Pos", DoubleTag.class);
-
-        super.init(this.level.getChunk((int) posList.get(0).data >> 4, (int) posList.get(2).data >> 4, true), nbt);
+        var loginChunk = this.level.getChunk((int) posList.get(0).data >> 4, (int) posList.get(2).data >> 4, true);
+        if (promoting) super.initAuthenticatedProfile(loginChunk, nbt);
+        else super.init(loginChunk, nbt);
+        if (!this.connected || this.closed) return;
 
         if (!this.namedTag.contains("foodLevel")) {
             this.namedTag.putInt("foodLevel", 20);
@@ -4427,6 +4455,11 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         }
 
         this.forceMovement = this.teleportPosition = this.getLocation();
+
+        if (promoting) {
+            finishAuthenticationPromotion();
+            return;
+        }
 
         ResourcePacksInfoPacket infoPacket = new ResourcePacksInfoPacket();
         infoPacket.resourcePackEntries = this.server.getResourcePackManager().getResourceStack(this.gameVersion);
@@ -7817,7 +7850,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             this.connected = false;
             PlayerQuitEvent ev = null;
             try {
-                if (unifiedAccountAuthorized() && this.username != null && !this.username.isEmpty()) {
+                if (!authPromotionInProgress && unifiedAccountAuthorized() && this.username != null && !this.username.isEmpty()) {
                     try {
                         this.server.getPluginManager().callEvent(ev = new PlayerQuitEvent(this, message, true, reason));
                     } catch (Throwable t) {
@@ -7935,7 +7968,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @param async save asynchronously
      */
     public void save(boolean async) {
-        if (!unifiedAccountAuthorized()) return;
+        if (authPromotionInProgress || !unifiedAccountAuthorized()) return;
         if (this.closed) {
             throw new IllegalStateException("Tried to save closed player");
         }
@@ -10318,6 +10351,105 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         } else {
             this.processPreLogin();
         }
+    }
+
+    /**
+     * Called by the trusted bridge only after password verification and reservation of this
+     * connection. Keep the shell isolated during the normal asynchronous pre-login event.
+     */
+    public boolean promoteAuthenticatedAccount(UUID accountId, boolean hub) {
+        if (!this.server.isPrimaryThread() || !this.connected || !this.spawned || !isAuthStaging()
+                || authPromotionInProgress || !hasSecureLocalAccountTransport()
+                || !accountId.equals(loginChainData.getClientUUID(this.username, true))
+                || !cn.nukkit.auth.UnifiedAccountGate.INSTANCE.owns(accountId, this)) return false;
+        this.unifiedAccountReservation = accountId;
+        this.authPromotionInProgress = true;
+        this.authPromotionHub = hub;
+        this.uuid = accountId;
+        this.rawUUID = Binary.writeUUID(accountId);
+        if (!fireVerifiedPreLogin()) return false;
+
+        final Player owner = this;
+        this.server.getScheduler().scheduleAsyncTask(InternalPlugin.INSTANCE, new AsyncTask() {
+            private PlayerAsyncPreLoginEvent event;
+            @Override public void onRun() {
+                event = new PlayerAsyncPreLoginEvent(username, accountId, loginChainData,
+                        owner.getSkin(), owner.getAddress(), owner.getPort());
+                server.getPluginManager().callEvent(event);
+            }
+            @Override public void onCompletion(Server server) {
+                if (!owner.connected || !owner.isAuthStaging() || !owner.authPromotionInProgress) return;
+                if (event == null || event.getLoginResult() == PlayerAsyncPreLoginEvent.LoginResult.KICK) {
+                    owner.close("", event == null ? "Authentication unavailable" : event.getKickMessage());
+                    return;
+                }
+                try {
+                    if (!cn.nukkit.auth.LobbyAuthenticationBridge.validStage(owner)) {
+                        owner.close("", "Authentication timeout");
+                        return;
+                    }
+                    if (owner.rejectIfServerFull()) return;
+                    // No second StartGame, resource pack negotiation, or connection.
+                    owner.spawned = false;
+                    owner.unloadChunks(true);
+                    owner.removeAllWindows(true);
+                    owner.windows.clear();
+                    owner.permanentWindows.clear();
+                    owner.topWindow = null;
+                    owner.detachAuthenticationShell();
+                    owner.setSkin(event.getSkin());
+                    cn.nukkit.auth.LobbyAuthenticationBridge.leave(owner);
+                    owner.authenticationStage = null;
+                    owner.processLogin(true);
+                    if (owner.connected && !owner.authPromotionInProgress) {
+                        for (Consumer<Server> action : event.getScheduledActions()) action.accept(server);
+                    }
+                } catch (RuntimeException | Error failure) {
+                    server.getLogger().logException(failure);
+                    owner.close("", "Unable to initialize authenticated profile");
+                }
+            }
+        });
+        return true;
+    }
+
+    private void finishAuthenticationPromotion() {
+        if (!this.connected || this.closed || !unifiedAccountAuthorized()) return;
+        PlayerLoginEvent event = new PlayerLoginEvent(this, "Plugin reason");
+        this.server.getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            this.close("", event.getKickMessage());
+            return;
+        }
+        if (!this.connected) return;
+        // Restore movement, input and normal profile settings before publishing the player.
+        this.setLockMovementInput(false);
+        this.setImmobile(false);
+        this.setDataFlag(DATA_FLAGS, DATA_FLAG_GRAVITY, true);
+        this.setMovementSpeed(this.getMovementSpeed(), false);
+        this.sendUpdateClientInputLocksPacket();
+        SetPlayerGameTypePacket gameType = new SetPlayerGameTypePacket();
+        gameType.gamemode = this.getClientFriendlyGamemode(this.gamemode);
+        this.dataPacket(gameType);
+        this.adventureSettings.update();
+        this.recalculatePermissions();
+        this.afterSwitchLevel();
+        this.sendAttributes();
+        this.sendAllInventories();
+        this.inventory.sendCreativeContents();
+        this.inventory.sendHeldItemIfNotAir(this);
+        this.sendPotionEffects(this);
+        this.sendData(this);
+        this.server.addOnlinePlayer(this);
+        this.server.sendFullPlayerListData(this);
+        this.nextChunkOrderRun = 0;
+        this.resetClientMovement();
+        this.sendPosition(this.getLocation(), MovePlayerPacket.MODE_RESET);
+        this.authPromotionInProgress = false;
+        this.doFirstSpawn();
+        if (!this.connected) return;
+        this.sendCommandData();
+        this.server.getPluginManager().callEvent(new PlayerLocallyInitializedEvent(this));
     }
 
     private boolean fireVerifiedPreLogin() {
