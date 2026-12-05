@@ -104,6 +104,11 @@ public final class LobbyAuthenticationBridge {
 
     /** Called only by the installed trusted plugin after successful MySQL verification. */
     public static boolean complete(Player player) {
+        return complete(player, "", 0);
+    }
+
+    /** Optional automatic client transfer to the same direct server, never a proxy. */
+    public static boolean complete(Player player, String host, int port) {
         var bridge = instance;
         if (bridge == null || !player.getServer().isPrimaryThread() || !validStage(player)
                 || !player.isConnected() || !player.isAuthStaging() || !player.hasSecureLocalAccountTransport()) return false;
@@ -111,6 +116,18 @@ public final class LobbyAuthenticationBridge {
         if (UnifiedAccountGate.INSTANCE.reserved(id)) return false;
         String key = player.getLoginChainData().getIdentityPublicKey();
         if (!bridge.proofs.issue(id, key)) return false;
+        if (host != null && !host.isBlank() && host.matches("[A-Za-z0-9.:-]+") && port > 0 && port <= 65535) {
+            var packet = new cn.nukkit.network.protocol.TransferPacket();
+            packet.address = host;
+            packet.port = port;
+            packet.reloadWorld = false;
+            if (player.dataPacket(packet)) {
+                // Keep the shell isolated while the client receives Transfer and reconnects.
+                // The new connection must still prove the same key; no IP/name fallback.
+                bridge.stages.put(player, System.nanoTime() + TimeUnit.SECONDS.toNanos(45));
+                return true;
+            }
+        }
         player.close("", "Autenticado. Vuelve a conectar en 45 segundos sin cerrar Minecraft.");
         return true;
     }

@@ -2723,12 +2723,18 @@ public class Server {
                     .putBoolean("Invulnerable", false);
     }
 
-    boolean canRegisterUnifiedName(String name, UUID id) {
+    String unifiedRegistrationStatus(String name, UUID id) {
         String key = name.toLowerCase(Locale.ROOT);
-        return nameLookup.get(key.getBytes(StandardCharsets.UTF_8)) == null
-                && !isOp(name)
-                && !new File(dataPath, "players/" + key + ".dat").exists()
-                && !new File(dataPath, "players/" + id + ".dat").exists();
+        byte[] entry = nameLookup.get(key.getBytes(StandardCharsets.UTF_8));
+        if (new File(dataPath, "players/" + key + ".dat").exists()
+                || !unifiedNameMappingMatches(entry, id)) return "MIGRATION_REQUIRED";
+        if (entry != null || isOp(name)
+                || new File(dataPath, "players/" + id + ".dat").exists()) return "PROTECTED";
+        return "NEW";
+    }
+
+    boolean canRegisterUnifiedName(String name, UUID id) {
+        return "NEW".equals(unifiedRegistrationStatus(name, id));
     }
 
     /**

@@ -224,9 +224,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     private UUID unifiedAccountReservation;
     private Level authenticationStage;
     public boolean isAuthStaging() { return authenticationStage != null; }
+    private long authMovementCorrectionAt;
+    public String getUnifiedRegistrationStatus() {
+        if (!isAuthStaging() || loginChainData == null) return "UNAVAILABLE";
+        return this.server.unifiedRegistrationStatus(this.username, loginChainData.getClientUUID(this.username, true));
+    }
     public boolean canRegisterUnifiedAccount() {
-        return isAuthStaging() && this.server.canRegisterUnifiedName(this.username,
-                loginChainData.getClientUUID(this.username, true));
+        return "NEW".equals(getUnifiedRegistrationStatus());
     }
     public boolean hasSecureLocalAccountTransport() {
         return !server.isWaterdogCapable() && isLoginKeyProven()
@@ -891,7 +895,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
     }
 
     public boolean canSee(Player player) {
-        return !this.hiddenPlayers.containsKey(player.getUniqueId());
+        return (player == this || (!isAuthStaging() && !player.isAuthStaging()))
+                && !this.hiddenPlayers.containsKey(player.getUniqueId());
     }
 
     public void hidePlayer(Player player) {
@@ -1729,7 +1734,14 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             if (this.spawned) return;
             this.spawned = true;
             this.teleportPosition = null;
-            this.sendMovementSpeed();
+            this.setImmobile(true);
+            this.setLockMovementInput(true);
+            this.setDataFlag(DATA_FLAGS, DATA_FLAG_GRAVITY, false);
+            this.setMovementSpeed(0);
+            this.sendSettings();
+            this.sendData(this);
+            this.sendUpdateClientInputLocksPacket();
+            this.sendPosition(this.getLocation(), MovePlayerPacket.MODE_RESET);
             this.sendCommandData();
             cn.nukkit.auth.LobbyAuthenticationBridge.joined(this);
             return;
@@ -2023,6 +2035,7 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
      * @return packet successfully sent
      */
     public boolean dataPacket(DataPacket packet) {
+        if (isAuthStaging() && (packet instanceof AddPlayerPacket || packet instanceof PlayerListPacket)) return false;
         if (!this.connected) {
             return false;
         }
@@ -4216,6 +4229,9 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
             nbt = this.server.createDefaultPlayerData(authenticationStage);
             nbt.putShort("Health", 20).putBoolean("Invulnerable", true);
             nbt.putInt("playerGameType", Player.ADVENTURE);
+            nbt.putList(new ListTag<DoubleTag>("Pos")
+                    .add(new DoubleTag("0", 0.5)).add(new DoubleTag("1", 64.0))
+                    .add(new DoubleTag("2", 0.5)));
         } else if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
             // Explicitly migrated profiles only. Never fall back to another identity's data.
             if (!this.server.savePlayerDataByUuid || legacyDataFile.exists()
@@ -4297,6 +4313,13 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 .set(Type.NO_CLIP, isSpectator())
                 .set(Type.FLYING, isSpectator());
 
+        if (isAuthStaging()) {
+            this.adventureSettings.set(Type.ALLOW_FLIGHT, true).set(Type.FLYING, true)
+                    .set(Type.SHOW_NAME_TAGS, false).set(Type.NO_MVP, true)
+                    .set(Type.NO_PVM, true).set(Type.ATTACK_PLAYERS, false)
+                    .set(Type.ATTACK_MOBS, false).set(Type.OPEN_CONTAINERS, false)
+                    .set(Type.DOORS_AND_SWITCHED, false);
+        }
         this.noClip = isSpectator();
 
         Level level;
@@ -4756,7 +4779,16 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
                 else if (this.loggedIn && !isAuthStaging()) this.sendMessage("Ya has iniciado sesión.");
                 return;
             }
-            if (isAuthStaging() && this.loggedIn && !isAuthenticationShellPacket(pid)) return;
+            if (isAuthStaging() && this.loggedIn && !isAuthenticationShellPacket(pid)) {
+                if (this.spawned && (packet instanceof MovePlayerPacket || packet instanceof PlayerAuthInputPacket)) {
+                    long now = System.nanoTime();
+                    if (now - authMovementCorrectionAt >= 250_000_000L) {
+                        authMovementCorrectionAt = now;
+                        this.sendPosition(this.getLocation(), MovePlayerPacket.MODE_RESET);
+                    }
+                }
+                return;
+            }
         }
 
         if (!isAuthStaging()) {
