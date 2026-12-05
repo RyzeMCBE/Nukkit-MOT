@@ -31,7 +31,13 @@ public final class ExactNameIdentity {
         return "exact-v1/" + HexFormat.of().formatHex(requireValid(name).getBytes(StandardCharsets.UTF_8));
     }
     public static boolean isProfileKey(String key) {
-        return key != null && key.matches("exact-v1/[0-9a-f]{2,200}");
+        return key != null && key.matches("exact-v1/(?:[0-9a-f]{2}){1,100}");
+    }
+    public static String nameFromProfileKey(String key) {
+        if (!isProfileKey(key)) throw new IllegalArgumentException("Invalid profile key");
+        String name = new String(HexFormat.of().parseHex(key.substring("exact-v1/".length())), StandardCharsets.UTF_8);
+        if (!profileKey(name).equals(key)) throw new IllegalArgumentException("Noncanonical profile key");
+        return name;
     }
     public static String lookupKey(String name) {
         return "\0ryze-name-v1:" + requireValid(name);

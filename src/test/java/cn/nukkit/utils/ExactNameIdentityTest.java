@@ -10,6 +10,9 @@ class ExactNameIdentityTest {
     @TempDir Path directory;
     @Test void exactNamesHaveIndependentProfilesAndIds() {
         assertEquals("exact-v1/52797a654d43", ExactNameIdentity.profileKey("RyzeMC"));
+        assertEquals("Ryze MC", ExactNameIdentity.nameFromProfileKey(ExactNameIdentity.profileKey("Ryze MC")));
+        assertEquals("ryzemc", ExactNameIdentity.nameFromProfileKey(ExactNameIdentity.profileKey("ryzemc")));
+        assertThrows(IllegalArgumentException.class, () -> ExactNameIdentity.nameFromProfileKey("exact-v1/ff"));
         assertNotEquals(ExactNameIdentity.profileKey("RyzeMC"), ExactNameIdentity.profileKey("ryzemc"));
         assertNotEquals(ExactNameIdentity.transportId("RyzeMC"), ExactNameIdentity.transportId("RYZEMC"));
         assertNotEquals(ExactNameIdentity.lookupKey("RyzeMC"), ExactNameIdentity.lookupKey("ryzemc"));

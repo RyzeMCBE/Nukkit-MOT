@@ -19,6 +19,11 @@ public class PlayerDataSerializeEvent extends ServerEvent {
     public PlayerDataSerializeEvent(String name, PlayerDataSerializer serializer) {
         Preconditions.checkNotNull(name);
         this.serializer = Preconditions.checkNotNull(serializer);
+        if (cn.nukkit.utils.ExactNameIdentity.enabled() && cn.nukkit.utils.ExactNameIdentity.isProfileKey(name)) {
+            this.uuid = Optional.empty();
+            this.name = Optional.of(cn.nukkit.utils.ExactNameIdentity.nameFromProfileKey(name));
+            return;
+        }
         UUID uuid = null;
         try {
             uuid = UUID.fromString(name);

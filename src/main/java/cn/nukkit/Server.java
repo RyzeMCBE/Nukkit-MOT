@@ -865,7 +865,8 @@ public class Server {
 
         // Convert legacy data before plugins get the chance to mess with it
         try {
-            nameLookup = Iq80DBFactory.factory.open(new File(dataPath, "players"), new Options()
+            nameLookup = Iq80DBFactory.factory.open(new File(dataPath,
+                            cn.nukkit.utils.ExactNameIdentity.enabled() ? "players-exact-index" : "players"), new Options()
                             .createIfMissing(true)
                             .compressionType(CompressionType.ZLIB_RAW));
         } catch (IOException e) {
