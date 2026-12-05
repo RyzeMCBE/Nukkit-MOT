@@ -1777,6 +1777,7 @@ public class Server {
 
     @Deprecated
     public void onPlayerCompleteLoginSequence(Player player) {
+        if (player.isAuthStaging()) return;
         this.playerList.put(player.getUniqueId(), player);
         this.updatePlayerListData(player.getUniqueId(), player.getId(), player.getDisplayName(), player.getSkin(), player.getLoginChainData().getXUID());
     }
@@ -1786,6 +1787,7 @@ public class Server {
     }
 
     public void addOnlinePlayer(Player player) {
+        if (player.isAuthStaging()) return;
         this.playerList.put(player.getUniqueId(), player);
         PlayerListPacket.Entry entry = new PlayerListPacket.Entry(player.getUniqueId(), player.getId(), player.getDisplayName(), player.getSkin(), player.getLoginChainData().getXUID(), player.getLocatorBarColor());
         Player[] viewers = this.playerList.values().stream()
@@ -1831,8 +1833,16 @@ public class Server {
         this.updatePlayerListData(new PlayerListPacket.Entry(uuid, entityId, name, skin, xboxUserId, Color.WHITE), players);
     }
 
+    private static boolean shouldPublishPlayerListEntry(Player viewer, UUID subjectId) {
+        return viewer.shouldPublishPlayerListEntry(subjectId);
+    }
+
     public void updatePlayerListData(PlayerListPacket.Entry playerListEntry, Player[] players) {
-        for (Player viewer : players) {
+        Player[] recipients = Arrays.stream(players)
+                .filter(viewer -> shouldPublishPlayerListEntry(viewer, playerListEntry.uuid))
+                .toArray(Player[]::new);
+        if (recipients.length == 0) return;
+        for (Player viewer : recipients) {
             if (viewer.getGameVersion().isNetEase() && viewer.sentSkins.contains(playerListEntry.uuid)) {
                 PlayerListPacket remove = new PlayerListPacket();
                 remove.type = PlayerListPacket.TYPE_REMOVE;
@@ -1846,7 +1856,7 @@ public class Server {
         PlayerListPacket pk = new PlayerListPacket();
         pk.type = PlayerListPacket.TYPE_ADD;
         pk.entries = new PlayerListPacket.Entry[]{playerListEntry};
-        Server.broadcastPacket(players, pk); // This is sent "directly" so it always gets thru before possible TYPE_REMOVE packet for NPCs etc.
+        Server.broadcastPacket(recipients, pk); // This is sent "directly" so it always gets thru before possible TYPE_REMOVE packet for NPCs etc.
     }
 
     public void removePlayerListData(UUID uuid) {
@@ -1873,7 +1883,9 @@ public class Server {
     }
 
     public void sendFullPlayerListData(Player player) {
+        if (player.isAuthStaging()) return;
         PlayerListPacket.Entry[] array = this.playerList.values().stream()
+                .filter(p -> shouldPublishPlayerListEntry(player, p.getUniqueId()))
                 .filter(p -> player.sentSkins.add(p.getUniqueId()))
                 .map(p -> new PlayerListPacket.Entry(
                         p.getUniqueId(),
@@ -2493,6 +2505,65 @@ public class Server {
         };
     }
 
+    /**
+     * Unlike legacy lookup, this never deletes a corrupt name-index entry. A corrupt or
+     * mismatched entry requires manual review rather than silently becoming a new account.
+     */
+    boolean unifiedNameMappingMatches(String name, UUID expected) {
+        byte[] bytes = nameLookup.get(name.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+        return unifiedNameMappingMatches(bytes, expected);
+    }
+
+    static boolean unifiedNameMappingMatches(byte[] bytes, UUID expected) {
+        Objects.requireNonNull(expected);
+        if (bytes == null) return true;
+        NameEntry entry = decodeNameEntry(bytes);
+        return entry != null && expected.equals(entry.uuid());
+    }
+
+    /**
+     * Read-only index snapshot for an operator-reviewed migration. Call during maintenance
+     * with player saves/logins quiesced. Invalid keys/records are reported rather than removed.
+     */
+    public cn.nukkit.auth.NameUuidMigrationAudit.Report previewUnifiedNameMigration() throws IOException {
+        var entries = new ArrayList<cn.nukkit.auth.NameUuidMigrationAudit.Entry>();
+        var invalid = new ArrayList<String>();
+        try (var iterator = nameLookup.iterator()) {
+            iterator.seekToFirst();
+            while (iterator.hasNext()) {
+                var item = iterator.next();
+                String name;
+                try {
+                    name = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(item.getKey())).toString();
+                } catch (java.nio.charset.CharacterCodingException badKey) {
+                    invalid.add(java.util.HexFormat.of().formatHex(item.getKey()));
+                    continue;
+                }
+                NameEntry record = decodeNameEntry(item.getValue());
+                if (record == null || name.isBlank()) {
+                    invalid.add(java.util.HexFormat.of().formatHex(item.getKey()));
+                    continue;
+                }
+                entries.add(new cn.nukkit.auth.NameUuidMigrationAudit.Entry(name, record.uuid(), record.provenance().name()));
+            }
+        }
+        Set<UUID> saved = new LinkedHashSet<>();
+        Set<String> legacy = new LinkedHashSet<>();
+        File[] files = new File(dataPath, "players").listFiles((directory, name) -> name.endsWith(".dat"));
+        if (files == null) throw new IOException("Could not enumerate player files");
+        for (File file : files) {
+            String key = file.getName().substring(0, file.getName().length() - 4);
+            try {
+                UUID id = UUID.fromString(key);
+                if (!id.toString().equalsIgnoreCase(key)) throw new IllegalArgumentException("noncanonical UUID");
+                saved.add(id);
+            } catch (IllegalArgumentException notUuid) {
+                legacy.add(file.getName());
+            }
+        }
+        return cn.nukkit.auth.NameUuidMigrationAudit.preview(entries, saved, legacy, invalid);
+    }
+
     public Optional<UUID> lookupName(String name) {
         return lookupNameEntry(name).map(NameEntry::uuid);
     }
@@ -2582,6 +2653,14 @@ public class Server {
     }
 
     private CompoundTag getOfflinePlayerDataInternal(String name, boolean runEvent, boolean create) {
+        return getOfflinePlayerDataInternal(name, runEvent, create, false);
+    }
+
+    CompoundTag getUnifiedPlayerData(UUID id, boolean create) {
+        return getOfflinePlayerDataInternal(id.toString(), true, create, true);
+    }
+
+    private CompoundTag getOfflinePlayerDataInternal(String name, boolean runEvent, boolean create, boolean strict) {
         Preconditions.checkNotNull(name, "name");
 
         PlayerDataSerializeEvent event = new PlayerDataSerializeEvent(name, playerDataSerializer);
@@ -2604,6 +2683,7 @@ public class Server {
         } catch (IOException e) {
             log.warn(this.getLanguage().translateString("nukkit.data.playerCorrupted", name));
             log.throwing(e);
+            if (strict) return null;
             create = true;
         } finally {
             if (dataStream.isPresent()) {
@@ -2616,16 +2696,25 @@ public class Server {
         }
         CompoundTag nbt = null;
         if (create) {
-            Position spawn = this.getDefaultLevel().getSafeSpawn();
+            nbt = createDefaultPlayerData(this.getDefaultLevel());
+
+            this.saveOfflinePlayerData(name, nbt, true, runEvent);
+        }
+        return nbt;
+    }
+
+    /** Creates an in-memory profile; does not read or write player files. */
+    CompoundTag createDefaultPlayerData(Level world) {
+            Position spawn = world.getSafeSpawn();
             long time = System.currentTimeMillis();
-            nbt = new CompoundTag()
+            return new CompoundTag()
                     .putLong("firstPlayed", time / 1000)
                     .putLong("lastPlayed", time / 1000)
                     .putList(new ListTag<DoubleTag>("Pos")
                             .add(new DoubleTag("0", spawn.x))
                             .add(new DoubleTag("1", spawn.y))
                             .add(new DoubleTag("2", spawn.z)))
-                    .putString("Level", this.getDefaultLevel().getName())
+                    .putString("Level", world.getName())
                     .putList(new ListTag<>("Inventory"))
                     .putCompound("Achievements", new CompoundTag())
                     .putInt("playerGameType", this.getGamemode())
@@ -2641,10 +2730,20 @@ public class Server {
                     .putShort("Air", 300)
                     .putBoolean("OnGround", true)
                     .putBoolean("Invulnerable", false);
+    }
 
-            this.saveOfflinePlayerData(name, nbt, true, runEvent);
-        }
-        return nbt;
+    String unifiedRegistrationStatus(String name, UUID id) {
+        String key = name.toLowerCase(Locale.ROOT);
+        byte[] entry = nameLookup.get(key.getBytes(StandardCharsets.UTF_8));
+        if (new File(dataPath, "players/" + key + ".dat").exists()
+                || !unifiedNameMappingMatches(entry, id)) return "MIGRATION_REQUIRED";
+        if (entry != null || isOp(name)
+                || new File(dataPath, "players/" + id + ".dat").exists()) return "PROTECTED";
+        return "NEW";
+    }
+
+    boolean canRegisterUnifiedName(String name, UUID id) {
+        return "NEW".equals(unifiedRegistrationStatus(name, id));
     }
 
     /**

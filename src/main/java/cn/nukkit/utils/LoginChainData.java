@@ -31,6 +31,18 @@ public interface LoginChainData {
     }
 
     /**
+     * Select a persistent account UUID independently of the client's authentication type.
+     * A name-derived UUID is NOT proof of account ownership. Callers must authenticate
+     * the local account before loading its data or granting privileges.
+     * The legacy login path deliberately remains unchanged until that gate exists.
+     */
+    default UUID getClientUUID(String normalizedUsername, boolean unifiedNameIdentity) {
+        return unifiedNameIdentity
+                ? EncryptionUtils.deriveOfflineIdentity(normalizedUsername)
+                : getClientUUID(normalizedUsername);
+    }
+
+    /**
      * @return the player's Minecraft PlayFab ID
      */
     String getMinecraftId();

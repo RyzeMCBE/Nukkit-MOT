@@ -37,6 +37,7 @@ class PlayerSkinLifecycleTest {
         this.server = MockServer.get();
         this.playerList = installPlayerList(this.server);
         doCallRealMethod().when(this.server).addOnlinePlayer(any(Player.class));
+        doCallRealMethod().when(this.server).sendFullPlayerListData(any(Player.class));
         doCallRealMethod().when(this.server).updatePlayerListData(
                 any(PlayerListPacket.Entry.class), any(Player[].class));
         doCallRealMethod().when(this.server).removePlayerListData(
@@ -568,11 +569,11 @@ class PlayerSkinLifecycleTest {
      * 也不得遗漏尚未持有的旁观者（远距离 / 自己），并保留全员广播语义。
      * <p>
      * Regression: addOnlinePlayer must not re-send ADD to viewers that already hold the entry
-     * (e.g. those already spawned-to), must still deliver to viewers that don't (remote / self),
-     * and must preserve the broadcast-to-all semantics.
+     * (e.g. those already spawned-to), must still deliver to remote viewers that don't,
+     * without duplicating the local native Bedrock row.
      */
     @Test
-    void addOnlinePlayerSkipsHoldersAndBroadcastsToFreshViewersAndSelf() {
+    void addOnlinePlayerSkipsHoldersAndBroadcastsToFreshViewersWithoutNativeSelf() {
         RecordingPlayer subject = newPlayer(GameVersion.V1_21_124, "subject-skin");
         RecordingPlayer holder = newPlayer(GameVersion.V1_21_124, "holder-skin");
         RecordingPlayer freshViewer = newPlayer(GameVersion.V1_21_124, "fresh-skin");
@@ -603,10 +604,9 @@ class PlayerSkinLifecycleTest {
                 .filter(PlayerListPacket.class::isInstance)
                 .map(PlayerListPacket.class::cast)
                 .toList();
-        assertEquals(1, selfPackets.size(),
-                "Self must still receive its own Tab entry on addOnlinePlayer");
-        assertEquals(subject.getUniqueId(), selfPackets.get(0).entries[0].uuid);
-        assertTrue(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(selfPackets.isEmpty(),
+                "Native Bedrock already shows its local profile, without a server-side duplicate");
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
     }
 
     /**
@@ -785,6 +785,158 @@ class PlayerSkinLifecycleTest {
         viewer.sentSkins.add(subject.getUniqueId());
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = GameVersion.class, names = {"V1_16_220", "V1_21_124"})
+    void unifiedAccountDoesNotPublishItsOwnCanonicalEntryButOtherPlayersSeeIt(GameVersion version) {
+        RecordingPlayer subject = newPlayer(version, "subject-skin");
+        subject.unifiedListIdentity = true;
+        RecordingPlayer other = newPlayer(version, "other-skin");
+        this.playerList.put(other.getUniqueId(), other);
+
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentPackets.isEmpty());
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+        assertEquals(1, other.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries))
+                .filter(entry -> entry.uuid.equals(subject.getUniqueId())).count());
+        assertTrue(other.sentSkins.contains(subject.getUniqueId()));
+        assertSame(subject, this.playerList.get(subject.getUniqueId()));
+
+        this.server.sendFullPlayerListData(subject);
+        var entries = subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries)).map(entry -> entry.uuid).toList();
+        assertEquals(List.of(other.getUniqueId()), entries);
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+
+        subject.sentPackets.clear();
+        this.server.updatePlayerListData(new PlayerListPacket.Entry(subject.getUniqueId(), subject.getId(),
+                subject.getDisplayName(), subject.getSkin()), new Player[]{subject, other});
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(subject.sentPackets.isEmpty());
+        subject.setDisplayName("Updated rank display");
+        assertTrue(subject.sentPackets.stream().noneMatch(PlayerListPacket.class::isInstance));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = GameVersion.class, names = {"V1_16_220", "V1_21_124"})
+    void waterdogBackendSuppressesOnlyLocalSelfEntryWithoutLobbyCore(GameVersion version) {
+        when(this.server.isWaterdogCapable()).thenReturn(true);
+        RecordingPlayer subject = newPlayer(version, "proxy-skin");
+        when(subject.getLoginChainData().getWaterdogXUID()).thenReturn("");
+        RecordingPlayer other = newPlayer(version, "other-skin");
+        this.playerList.put(other.getUniqueId(), other);
+
+        assertFalse(subject.hasUnifiedAccountListIdentity());
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentPackets.isEmpty());
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(other.sentSkins.contains(subject.getUniqueId()));
+        assertSame(subject, this.playerList.get(subject.getUniqueId()));
+
+        this.server.sendFullPlayerListData(subject);
+        var entries = subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries)).map(entry -> entry.uuid).toList();
+        assertEquals(List.of(other.getUniqueId()), entries);
+
+        subject.sentPackets.clear();
+        this.server.updatePlayerListData(new PlayerListPacket.Entry(subject.getUniqueId(), subject.getId(),
+                subject.getDisplayName(), subject.getSkin()), new Player[]{subject, other});
+        assertTrue(subject.sentPackets.isEmpty());
+        assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = GameVersion.class, names = {"V1_16_220", "V1_21_124", "V1_26_60"})
+    void directBackendWithoutLobbyCoreOrWaterdogDoesNotDuplicateSelf(GameVersion version) {
+        when(this.server.isWaterdogCapable()).thenReturn(false);
+        RecordingPlayer subject = newPlayer(version, "direct-skin");
+        RecordingPlayer other = newPlayer(version, "other-skin");
+        this.playerList.put(other.getUniqueId(), other);
+        assertFalse(subject.hasUnifiedAccountListIdentity());
+
+        // No local auth reservation and no proxy markers: the direct HCF path.
+        for (boolean xboxAuthed : new boolean[]{false, true}) {
+            when(subject.getLoginChainData().isXboxAuthed()).thenReturn(xboxAuthed);
+            this.server.addOnlinePlayer(subject);
+            assertFalse(subject.sentSkins.contains(subject.getUniqueId()));
+            assertTrue(other.sentSkins.contains(subject.getUniqueId()));
+            assertSame(subject, this.playerList.get(subject.getUniqueId()));
+            this.server.sendFullPlayerListData(subject);
+            this.server.updatePlayerListData(new PlayerListPacket.Entry(subject.getUniqueId(), subject.getId(),
+                    subject.getDisplayName(), subject.getSkin()), new Player[]{subject, other});
+            assertTrue(subject.sentPackets.stream()
+                    .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                    .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                    .flatMap(packet -> Arrays.stream(packet.entries))
+                    .noneMatch(entry -> entry.uuid.equals(subject.getUniqueId())));
+        }
+        assertTrue(subject.sentSkins.contains(other.getUniqueId()));
+    }
+
+    @Test
+    void directPacketFilterPreservesOtherEntriesAndOriginalPacket() {
+        RecordingPlayer subject = newPlayer(GameVersion.V1_26_60, "direct-skin");
+        RecordingPlayer other = newPlayer(GameVersion.V1_26_60, "other-skin");
+        PlayerListPacket.Entry selfEntry = new PlayerListPacket.Entry(subject.getUniqueId(), subject.getId(),
+                subject.getDisplayName(), subject.getSkin());
+        PlayerListPacket.Entry otherEntry = new PlayerListPacket.Entry(other.getUniqueId(), 999999L,
+                other.getDisplayName(), other.getSkin());
+        PlayerListPacket packet = new PlayerListPacket();
+        packet.type = PlayerListPacket.TYPE_ADD;
+        packet.entries = new PlayerListPacket.Entry[]{selfEntry, otherEntry};
+
+        PlayerListPacket filtered = subject.filterLocalPlayerListAdd(packet);
+        assertNotSame(packet, filtered);
+        assertArrayEquals(new PlayerListPacket.Entry[]{otherEntry}, filtered.entries);
+        assertArrayEquals(new PlayerListPacket.Entry[]{selfEntry, otherEntry}, packet.entries);
+        packet.entries = new PlayerListPacket.Entry[]{selfEntry};
+        assertNull(subject.filterLocalPlayerListAdd(packet));
+        packet.type = PlayerListPacket.TYPE_REMOVE;
+        assertSame(packet, subject.filterLocalPlayerListAdd(packet));
+    }
+
+    @Test
+    void javaBridgeKeepsItsOwnPlayerListEntry() {
+        RecordingPlayer subject = newPlayer(GameVersion.V1_21_124, "java-skin");
+        when(subject.getLoginChainData().getViaProxyAuthToken()).thenReturn("test-via-proxy");
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(subject.sentPackets.stream().anyMatch(PlayerListPacket.class::isInstance));
+    }
+
+    @Test
+    void waterdogBackendPreservesNetEaseSelfSkinHandshake() {
+        when(this.server.isWaterdogCapable()).thenReturn(true);
+        RecordingPlayer subject = newPlayer(GameVersion.V1_21_124_NETEASE, "netease-proxy-skin");
+        when(subject.getLoginChainData().getWaterdogXUID()).thenReturn("");
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries))
+                .anyMatch(entry -> entry.uuid.equals(subject.getUniqueId())));
+    }
+
+    @Test
+    void unifiedNetEasePreservesExistingSelfSkinHandshake() {
+        RecordingPlayer subject = newPlayer(GameVersion.V1_21_124_NETEASE, "netease-skin");
+        subject.unifiedListIdentity = true;
+        this.server.addOnlinePlayer(subject);
+        assertTrue(subject.sentSkins.contains(subject.getUniqueId()));
+        assertTrue(subject.sentPackets.stream()
+                .filter(PlayerListPacket.class::isInstance).map(PlayerListPacket.class::cast)
+                .filter(packet -> packet.type == PlayerListPacket.TYPE_ADD)
+                .flatMap(packet -> Arrays.stream(packet.entries))
+                .anyMatch(entry -> entry.uuid.equals(subject.getUniqueId())));
+    }
+
     private RecordingPlayer newPlayer(GameVersion gameVersion, String skinId) {
         SourceInterface source = mock(SourceInterface.class);
         when(source.getSession(any(InetSocketAddress.class))).thenReturn(mock(NetworkPlayerSession.class));
@@ -841,6 +993,12 @@ class PlayerSkinLifecycleTest {
 
         private final List<DataPacket> sentPackets = new ArrayList<>();
         private boolean preLoginProcessed;
+        private boolean unifiedListIdentity;
+
+        @Override
+        boolean hasUnifiedAccountListIdentity() {
+            return unifiedListIdentity;
+        }
 
         private RecordingPlayer(SourceInterface source) {
             super(source, 1L, new InetSocketAddress("127.0.0.1", 19132));
