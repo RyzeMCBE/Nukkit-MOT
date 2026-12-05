@@ -4181,9 +4181,8 @@ public class Player extends EntityHuman implements CommandSender, InventoryHolde
         File dataFile = new File(server.getDataPath() + "players/" + this.uuid.toString() + ".dat");
         if (cn.nukkit.auth.UnifiedAccountGate.enabled()) {
             // Explicitly migrated profiles only. Never fall back to another identity's data.
-            Optional<Server.NameEntry> previous = this.server.lookupNameEntry(lowerName);
             if (!this.server.savePlayerDataByUuid || legacyDataFile.exists()
-                    || (previous.isPresent() && !previous.get().uuid().equals(this.uuid))) {
+                    || !this.server.unifiedNameMappingMatches(lowerName, this.uuid)) {
                 this.close("", "Account data requires an administrator-reviewed migration");
                 return;
             }
